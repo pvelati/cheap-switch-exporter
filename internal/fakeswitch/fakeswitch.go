@@ -8,9 +8,13 @@
 package fakeswitch
 
 import (
+	"bytes"
 	"crypto/md5" //nolint:gosec // mirrors the device's authentication scheme
+	"encoding/base64"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
+	"io"
 	"math/rand"
 	"net/http"
 	"strings"
@@ -53,6 +57,10 @@ const (
 	// ProfileFlaky alternates between serving data and serving the login page,
 	// which is what a device that drops sessions under load looks like.
 	ProfileFlaky Profile = "flaky"
+	// ProfileReasy emulates the Reasy web interface of the UGREEN CM933:
+	// goform endpoints, a single session slot, and a credential body that is
+	// compared byte for byte.
+	ProfileReasy Profile = "reasy"
 	// ProfileMaxLinear emulates the JSON firmware of issue #6: authorisation
 	// through /authorize with separately hashed credentials, and statistics as
 	// /port_statistics.json including the negotiated link speed.
@@ -64,7 +72,7 @@ func Profiles() []Profile {
 	return []Profile{
 		ProfileStandard, ProfileQuirks, ProfileKeepLink, ProfileSession,
 		ProfileBinardat, ProfilePoE, ProfileSTP, ProfileGarbage, ProfileUnauthorized,
-		ProfileSlow, ProfileFlaky, ProfileMaxLinear,
+		ProfileSlow, ProfileFlaky, ProfileMaxLinear, ProfileReasy,
 	}
 }
 
@@ -78,6 +86,10 @@ func (p Profile) SupportsSTP() bool { return p == ProfileSTP }
 // firmware: json setting on the exporter side.
 func (p Profile) UsesJSON() bool { return p == ProfileMaxLinear }
 
+// UsesReasy reports whether a profile speaks the goform protocol, which is the
+// firmware: reasy setting on the exporter side.
+func (p Profile) UsesReasy() bool { return p == ProfileReasy }
+
 // Paths served by the emulated interfaces.
 const (
 	pathPortStats = "/port.cgi"
@@ -87,6 +99,15 @@ const (
 	pathLogin     = "/login.cgi"
 	pathAuthorize = "/authorize"
 	pathStatsJSON = "/port_statistics.json"
+
+	// reasySessionLimit is the number of concurrent sessions the emulated
+	// device hands out. Three were measured on a CM933; the fake keeps the same
+	// number so the acceptance run exercises the real failure mode.
+	reasySessionLimit = 3
+
+	pathReasyLogin  = "/goform/userLogin"
+	pathReasyStats  = "/goform/getStatis"
+	pathReasyLogout = "/goform/loginout"
 )
 
 const (
@@ -135,7 +156,13 @@ type Switch struct {
 	mu       sync.Mutex
 	counts   Counts
 	loggedIn bool
-	flakeOn  bool
+	// sessions holds the Reasy sessions the device hands out, keyed by their
+	// cookie value. The real firmware allows a few (three were measured) and
+	// answers further logins with errCode 140; a logout only ends the session
+	// whose cookie it presents.
+	sessions   map[string]struct{}
+	sessionSeq int
+	flakeOn    bool
 }
 
 type counterModel struct {
@@ -203,6 +230,7 @@ func New(opts Options) *Switch {
 	}
 	s.start = s.now()
 	s.ports = buildPorts(opts.Ports, opts.Seed)
+	s.sessions = map[string]struct{}{}
 	return s
 }
 
@@ -283,6 +311,11 @@ func (s *Switch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if s.profile == ProfileMaxLinear {
 		s.serveJSON(w, r)
+		return
+	}
+
+	if s.profile == ProfileReasy {
+		s.serveReasy(w, r)
 		return
 	}
 
@@ -407,6 +440,142 @@ func (s *Switch) renderStatsJSON(elapsed float64) string {
 	}
 	b.WriteString("\n}\n")
 	return b.String()
+}
+
+// serveReasy emulates the Reasy web interface: a JSON API under /goform, a few
+// session slots, and a credential body compared byte for byte against what the
+// web UI would send.
+func (s *Switch) serveReasy(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodPost && r.URL.Path == pathReasyLogin:
+		body, _ := io.ReadAll(io.LimitReader(r.Body, 1<<12))
+		s.bump(func(c *Counts) { c.Login++ })
+
+		// Credentials first: the device answers 101 for a broken body even when
+		// it is out of slots, and the exporter's error text depends on that
+		// distinction.
+		want := `{"username":` + jsonQuote(s.username) +
+			`, "password": ` + jsonQuote(reasyObfuscate(s.password)) + `}`
+		if string(body) != want {
+			// Compact JSON and HTML-escaped values both land here.
+			writeJSON(w, `{"errCode":"101"}`)
+			return
+		}
+
+		s.mu.Lock()
+		if len(s.sessions) >= reasySessionLimit {
+			s.mu.Unlock()
+			writeJSON(w, `{"errCode":"140"}`)
+			return
+		}
+		s.sessionSeq++
+		token := fmt.Sprintf("%s-%d", s.token, s.sessionSeq)
+		s.sessions[token] = struct{}{}
+		s.mu.Unlock()
+
+		// The emulated device serves plain HTTP, like the real ones.
+		//nolint:gosec // G124 does not apply to a device emulator
+		http.SetCookie(w, &http.Cookie{Name: "Cookies", Value: token, Path: "/"})
+		writeJSON(w, `{"errCode":"0"}`)
+
+	case r.URL.Path == pathReasyStats:
+		s.bump(func(c *Counts) { c.PortStats++ })
+		if !s.reasyAuthorised(r) {
+			// The device answers with its login page, not an error status.
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			s.write(w, loginPage)
+			return
+		}
+		writeJSON(w, s.renderReasyStats(s.now().Sub(s.start).Seconds()))
+
+	case r.URL.Path == pathReasyLogout:
+		// Only the session that the request presents ends. A logout without a
+		// session cookie must not free somebody else's slot.
+		if c, err := r.Cookie("Cookies"); err == nil {
+			s.mu.Lock()
+			delete(s.sessions, c.Value)
+			s.mu.Unlock()
+		}
+		writeJSON(w, `{"errCode":"0"}`)
+
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// reasyAuthorised reports whether the request carries a session cookie this
+// firmware handed out and has not ended yet.
+func (s *Switch) reasyAuthorised(r *http.Request) bool {
+	c, err := r.Cookie("Cookies")
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, ok := s.sessions[c.Value]
+	return ok
+}
+
+// renderReasyStats builds the /goform/getStatis payload. Every value is a
+// string on this firmware, including the counters.
+func (s *Switch) renderReasyStats(elapsed float64) string {
+	var b strings.Builder
+	b.WriteString(`{"list":[`)
+	for i, p := range s.ports {
+		if i > 0 {
+			b.WriteString(",")
+		}
+		state := "0"
+		mode := "-"
+		if p.linkUp {
+			state = "1"
+			mode = "1000M/FDX"
+		}
+		fmt.Fprintf(&b, `{"port":"%d","portSt":"%s","conSt":"%s"`+
+			`,"sendRa":"0.00","recvRa":"0.00"`+
+			`,"sendBy":"%d","recvBy":"%d"`+
+			`,"sendPa":"%d","recvPa":"%d"`+
+			`,"sendEr":"%d","recvEr":"%d"}`,
+			i+1, state, mode,
+			p.txBytes.at(elapsed), p.rxBytes.at(elapsed),
+			p.txGood.at(elapsed), p.rxGood.at(elapsed),
+			p.txBad.at(elapsed), p.rxBad.at(elapsed))
+	}
+	b.WriteString("]}")
+	return b.String()
+}
+
+// jsonQuote encodes a string as a JSON literal without HTML escaping, the way
+// the device's own web UI sends it.
+func jsonQuote(v string) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return `""`
+	}
+	return strings.TrimRight(buf.String(), "\n")
+}
+
+// writeJSON writes a JSON body with the matching content type.
+func writeJSON(w http.ResponseWriter, body string) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, body)
+}
+
+// reasyObfuscate reproduces the credential transformation of the web UI:
+// base64, then every second character decremented by one.
+func reasyObfuscate(password string) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(password))
+	out := make([]byte, len(encoded))
+	for i := 0; i < len(encoded); i++ {
+		if i%2 == 1 {
+			out[i] = encoded[i] - 1
+			continue
+		}
+		out[i] = encoded[i]
+	}
+	return string(out)
 }
 
 func (s *Switch) serveLogin(w http.ResponseWriter, r *http.Request) {

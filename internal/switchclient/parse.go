@@ -43,7 +43,7 @@ type Port struct {
 	Enabled *bool
 	LinkUp  *bool
 	// LinkSpeedMbps is the negotiated speed, when the firmware reports one.
-	// Only the JSON family does; it is nil for the HTML family.
+	// The JSON and Reasy families do; it is nil for the HTML family.
 	LinkSpeedMbps *uint64
 	TxGoodPkt     *uint64
 	TxBadPkt      *uint64

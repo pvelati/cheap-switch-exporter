@@ -392,6 +392,17 @@ func TestFirmwareSelection(t *testing.T) {
 		}
 	}
 
+	for _, spelling := range []string{"reasy", "Reasy", " reasy "} {
+		path := writeConfig(t, "address: h\nusername: u\npassword: p\nfirmware: \""+spelling+"\"\n")
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatalf("Load(%q): %v", spelling, err)
+		}
+		if cfg.FirmwareOrDefault() != FirmwareReasy {
+			t.Errorf("firmware %q resolved to %q", spelling, cfg.FirmwareOrDefault())
+		}
+	}
+
 	path = writeConfig(t, "address: h\nusername: u\npassword: p\nfirmware: xml\n")
 	if _, err := Load(path); err == nil {
 		t.Error("want an error for an unknown firmware")
@@ -409,6 +420,21 @@ func TestFirmwareJSONRejectsPoE(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "poe is not supported") {
 		t.Errorf("err = %v, want it to explain the combination", err)
+	}
+}
+
+// The Reasy web interface has neither a PoE nor a spanning tree page either.
+func TestFirmwareReasyRejectsPoEAndSTP(t *testing.T) {
+	clearEnv(t)
+	for _, extra := range []string{"poe: true\n", "stp: true\n"} {
+		path := writeConfig(t, "address: h\nusername: u\npassword: p\nfirmware: reasy\n"+extra)
+		_, err := Load(path)
+		if err == nil {
+			t.Fatalf("want an error for %q with firmware: reasy", extra)
+		}
+		if !strings.Contains(err.Error(), "is not supported") {
+			t.Errorf("err = %v, want it to explain the combination", err)
+		}
 	}
 }
 

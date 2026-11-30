@@ -58,6 +58,9 @@ type fixtureCase struct {
 	wantFirst Port
 	// extra holds any assertion specific to this device.
 	extra func(t *testing.T, ports []Port)
+	// parse is the parser the fixture goes through. Nil means the HTML parser;
+	// a family with its own payload format provides its own.
+	parse func(data []byte) ([]Port, error)
 }
 
 var fixtures = []fixtureCase{
@@ -155,12 +158,45 @@ var fixtures = []fixtureCase{
 			}
 		},
 	},
+	{
+		device:    "UGREEN CM933 (reasy)",
+		file:      "reasy_getstatis_ugreen_cm933.json",
+		wantPorts: 5,
+		parse: func(data []byte) ([]Port, error) {
+			return parseReasyPortStatistics(data, discardLogger())
+		},
+		wantFirst: Port{
+			Name:          "1",
+			LinkUp:        ptr(true),
+			LinkSpeedMbps: ptr(uint64(1000)),
+			TxBadPkt:      ptr(uint64(0)),
+			RxBadPkt:      ptr(uint64(0)),
+			TxBytes:       ptr(uint64(359370199)),
+			RxBytes:       ptr(uint64(4505265229)),
+			// Enabled, TxGoodPkt and RxGoodPkt are nil: this firmware reports
+			// no administrative state, and its "Sent"/"Received" counters do
+			// not say whether errored frames are included.
+		},
+		extra: func(t *testing.T, ports []Port) {
+			for i, want := range []string{"1", "2", "3", "4", "5"} {
+				if ports[i].Name != want {
+					t.Errorf("ports[%d].Name = %q, want %q", i, ports[i].Name, want)
+				}
+			}
+		},
+	},
 }
 
 func TestParsePortStatisticsFixtures(t *testing.T) {
 	for _, tc := range fixtures {
 		t.Run(tc.file, func(t *testing.T) {
-			ports, err := parsePortStatistics(loadDoc(t, tc.file), discardLogger())
+			var ports []Port
+			var err error
+			if tc.parse != nil {
+				ports, err = tc.parse(loadJSON(t, tc.file))
+			} else {
+				ports, err = parsePortStatistics(loadDoc(t, tc.file), discardLogger())
+			}
 			if err != nil {
 				t.Fatalf("%s: %v", tc.device, err)
 			}
