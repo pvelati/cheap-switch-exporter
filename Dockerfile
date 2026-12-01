@@ -7,7 +7,7 @@
 # is only a minimum, and an early patch of a supported Go release can carry
 # standard library advisories that would otherwise end up in the shipped binary.
 # Verified with govulncheck under this exact toolchain.
-FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine3.24 AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine3.24 AS build
 
 WORKDIR /app
 
