@@ -38,7 +38,8 @@ jobs:
       - name: Resolve version and tags
         id: resolve
         run: |
-          REPO="ghcr.io/${{ github.repository | lower }}"
+          # The repository name is lowercase, so no case conversion is needed.
+          REPO="ghcr.io/${{ github.repository }}"
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
             VERSION="${GITHUB_REF#refs/tags/v}"
             echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
