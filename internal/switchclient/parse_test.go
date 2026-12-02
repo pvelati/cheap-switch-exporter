@@ -375,8 +375,10 @@ func TestParseClass(t *testing.T) {
 		{"class 8", ptr(uint8(8))},
 		{"-", ptr(uint8(0))},
 		{"", ptr(uint8(0))},
+		{"n/a", ptr(uint8(0))},
 		{"Type", nil},
 		{"Class9", nil},
+		{"Class A", nil},
 	}
 	for _, tc := range tests {
 		got := parseClass(tc.in)
@@ -477,5 +479,219 @@ func TestParseSTPState(t *testing.T) {
 	}
 	if got := parseSTPState("-"); got != nil {
 		t.Errorf("parseSTPState(\"-\") = %d, want nil: an unknown state has no sample", *got)
+	}
+	// A state the exporter does not know stays unknown, not a fabricated sample.
+	if got := parseSTPState("Bogus"); got != nil {
+		t.Errorf("parseSTPState(\"Bogus\") = %d, want nil", *got)
+	}
+}
+
+func TestAllDigits(t *testing.T) {
+	tests := []struct {
+		in   string
+		want bool
+	}{
+		{"", false},    // empty is not a number
+		{"0", true},    // single zero
+		{"123", true},  // all digits
+		{"12a", false}, // a letter is not a digit
+		{"1-2", false}, // a dash splits the cell, it is not a digit
+		{"1 2", false}, // a space is not a digit
+		{"-1", false},  // a sign is not a digit
+	}
+	for _, tc := range tests {
+		if got := allDigits(tc.in); got != tc.want {
+			t.Errorf("allDigits(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestLooksHighLow(t *testing.T) {
+	tests := []struct {
+		in   string
+		want bool
+	}{
+		{"46-2652617423", true}, // two 32-bit halves
+		{"1-1", true},           // the minimal split
+		{"-", false},            // a bare dash is "no value", not a split
+		{"123", false},          // no dash at all
+		{"-123", false},         // a leading dash is not a high half
+		{"123-", false},         // a trailing dash is not a low half
+		{"abc-def", false},      // neither half is numeric
+		{"12-abc", false},       // the low half is not numeric
+	}
+	for _, tc := range tests {
+		if got := looksHighLow(tc.in); got != tc.want {
+			t.Errorf("looksHighLow(%q) = %v, want %v", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestParsePowerOn(t *testing.T) {
+	for _, in := range []string{"On", "POWER ON", "power on", "true", "1"} {
+		if !boolEq(parsePowerOn(in), true) {
+			t.Errorf("parsePowerOn(%q) is not true", in)
+		}
+	}
+	for _, in := range []string{"Off", "Power Off", "false", "0", "-"} {
+		if !boolEq(parsePowerOn(in), false) {
+			t.Errorf("parsePowerOn(%q) is not false", in)
+		}
+	}
+	// An unrecognised reading yields no sample rather than a guess.
+	if got := parsePowerOn("Bogus"); got != nil {
+		t.Errorf("parsePowerOn(\"Bogus\") = %v, want nil", *got)
+	}
+}
+
+func TestParseCounter(t *testing.T) {
+	// A plain counter.
+	if got := parseCounter("12345"); !uintEq(got, 12345) {
+		t.Errorf("parseCounter(\"12345\") = %v, want 12345", got)
+	}
+	// A "high-low" split: high*2^32 + low, as the device's web UI computes it.
+	if got := parseCounter("1-1"); !uintEq(got, 1<<32+1) {
+		t.Errorf("parseCounter(\"1-1\") = %v, want %d", got, 1<<32+1)
+	}
+	// A dash is the "no value" marker, not a split, so it yields no sample.
+	if got := parseCounter("-"); got != nil {
+		t.Errorf("parseCounter(\"-\") = %v, want nil", *got)
+	}
+	// A malformed split yields no sample instead of a partial read.
+	if got := parseCounter("1-abc"); got != nil {
+		t.Errorf("parseCounter(\"1-abc\") = %v, want nil", *got)
+	}
+}
+
+// A row that repeats a port already seen must not create a second sample, and a
+// row whose cells are all unrecognised has no value to publish.
+func TestParsePoEPortsSkipsDuplicatesAndValuelessRows(t *testing.T) {
+	html := `
+	<table>
+		<tr><th>Port</th><th>State</th><th>Power</th><th>Type</th><th>Watts</th><th>Voltage</th><th>Current(mA)</th></tr>
+		<tr><td>Port 1</td><td>Enable</td><td>On</td><td>Class3</td><td>3.2</td><td>53.1</td><td>60</td></tr>
+		<tr><td>Port 1</td><td>Enable</td><td>On</td><td>Class3</td><td>3.2</td><td>53.1</td><td>60</td></tr>
+		<tr><td>Port 2</td><td>Bogus</td><td>Bogus</td><td>Bogus</td><td>Bogus</td><td>Bogus</td><td>Bogus</td></tr>
+	</table>`
+	ports, err := parsePoEPorts(docFromString(t, html), discardLogger())
+	if err != nil {
+		t.Fatalf("parsePoEPorts: %v", err)
+	}
+	if len(ports) != 1 {
+		t.Fatalf("got %d ports, want 1 (duplicate and valueless rows dropped): %+v", len(ports), ports)
+	}
+	if ports[0].Name != "1" || !classEq(ports[0].Class, 3) {
+		t.Errorf("surviving port = %+v, want port 1 class 3", ports[0])
+	}
+}
+
+// A repeating spanning tree port row must not create a second sample; a state the
+// exporter does not recognise is kept with a nil state, not dropped.
+func TestParseSTPPortsSkipsDuplicatesAndKeepsUnknownState(t *testing.T) {
+	html := `
+	<table>
+		<tr><th>Port</th><th>State</th><th>Role</th><th>Config</th><th>Actual</th><th>Priority</th><th>Config</th><th>Actual</th><th>Config</th><th>Actual</th></tr>
+		<tr><td>Port 1</td><td>Forwarding</td><td>Root</td><td>Auto</td><td>20000</td><td>128</td><td>Auto</td><td>TRUE</td><td>False</td><td>False</td></tr>
+		<tr><td>Port 1</td><td>Forwarding</td><td>Root</td><td>Auto</td><td>20000</td><td>128</td><td>Auto</td><td>TRUE</td><td>False</td><td>False</td></tr>
+		<tr><td>Port 2</td><td>Weird</td><td>-</td><td>Auto</td><td>19000</td><td>128</td><td>Auto</td><td>TRUE</td><td>False</td><td>False</td></tr>
+	</table>`
+	ports, err := parseSTPPorts(docFromString(t, html), discardLogger())
+	if err != nil {
+		t.Fatalf("parseSTPPorts: %v", err)
+	}
+	if len(ports) != 2 {
+		t.Fatalf("got %d ports, want 2 (duplicate dropped, unknown state kept): %+v", len(ports), ports)
+	}
+	if ports[0].Name != "1" || ports[0].State == nil || *ports[0].State != STPStateForwarding {
+		t.Errorf("ports[0] = %+v, want port 1 forwarding", ports[0])
+	}
+	// Port 2 has an unrecognised state: the row is kept but State is nil.
+	if ports[1].Name != "2" || ports[1].State != nil {
+		t.Errorf("ports[1] = %+v, want port 2 with a nil state", ports[1])
+	}
+}
+
+func TestParseFloat(t *testing.T) {
+	// A dash or an empty cell is how these devices report "nothing attached",
+	// which for a PoE reading is zero, not "no sample".
+	if !floatEq(parseFloat("-"), 0) {
+		t.Errorf("parseFloat(\"-\") = %v, want 0", parseFloat("-"))
+	}
+	if !floatEq(parseFloat(""), 0) {
+		t.Errorf("parseFloat(\"\") = %v, want 0", parseFloat(""))
+	}
+	// A normal reading, with and without a unit suffix.
+	if !floatEq(parseFloat("3.2"), 3.2) {
+		t.Errorf("parseFloat(\"3.2\") = %v, want 3.2", parseFloat("3.2"))
+	}
+	if !floatEq(parseFloat("25.5 W"), 25.5) {
+		t.Errorf("parseFloat(\"25.5 W\") = %v, want 25.5", parseFloat("25.5 W"))
+	}
+	// A value that survives cleanNumber but is not a number yields no sample.
+	if got := parseFloat("1.2.3"); got != nil {
+		t.Errorf("parseFloat(\"1.2.3\") = %v, want nil", *got)
+	}
+	// A cell with no digits at all yields no sample.
+	if got := parseFloat("Bogus"); got != nil {
+		t.Errorf("parseFloat(\"Bogus\") = %v, want nil", *got)
+	}
+}
+
+// A port with an unrecognised state or link status is still kept, but the
+// unrecognised field is published as no sample rather than a guess.
+func TestParsePortStatisticsUnrecognisedStateAndLink(t *testing.T) {
+	html := `
+	<table>
+		<tr><th>Port</th><th>State</th><th>Link</th><th>TxGood</th><th>TxBad</th><th>RxGood</th><th>RxBad</th></tr>
+		<tr><td>Port 1</td><td>Bogus</td><td>Link Up</td><td>100</td><td>0</td><td>200</td><td>0</td></tr>
+		<tr><td>Port 2</td><td>Enable</td><td>Bogus</td><td>100</td><td>0</td><td>200</td><td>0</td></tr>
+	</table>`
+	ports, err := parsePortStatistics(docFromString(t, html), discardLogger())
+	if err != nil {
+		t.Fatalf("parsePortStatistics: %v", err)
+	}
+	if len(ports) != 2 {
+		t.Fatalf("got %d ports, want 2: %+v", len(ports), ports)
+	}
+	// Port 1 has an unrecognised state: Enabled is nil but the row is kept.
+	if ports[0].Enabled != nil {
+		t.Errorf("port 1 Enabled = %v, want nil for an unrecognised state", *ports[0].Enabled)
+	}
+	// Port 2 has an unrecognised link status: LinkUp is nil but the row is kept.
+	if ports[1].LinkUp != nil {
+		t.Errorf("port 2 LinkUp = %v, want nil for an unrecognised link", *ports[1].LinkUp)
+	}
+}
+
+// A PoE page with no data rows is "no data", not an empty-but-successful answer.
+func TestParsePoEPortsNoData(t *testing.T) {
+	html := `
+	<table>
+		<tr><th>Port</th><th>State</th><th>Power</th><th>Type</th><th>Watts</th><th>Voltage</th><th>Current(mA)</th></tr>
+	</table>`
+	_, err := parsePoEPorts(docFromString(t, html), discardLogger())
+	if !errors.Is(err, ErrNoData) {
+		t.Fatalf("err = %v, want ErrNoData", err)
+	}
+}
+
+// A spanning tree row with no state, no role and no cost has nothing to publish
+// and must be dropped, leaving the remaining ports intact.
+func TestParseSTPPortsSkipsValuelessRow(t *testing.T) {
+	html := `
+	<table>
+		<tr><th>Port</th><th>State</th><th>Role</th><th>Config</th><th>Actual</th><th>Priority</th><th>Config</th><th>Actual</th><th>Config</th><th>Actual</th></tr>
+		<tr><td>Port 1</td><td>Forwarding</td><td>Root</td><td>Auto</td><td>20000</td><td>128</td><td>Auto</td><td>TRUE</td><td>False</td><td>False</td></tr>
+		<tr><td>Port 9</td><td>Weird</td><td>-</td><td>Auto</td><td>-</td><td>128</td><td>Auto</td><td>TRUE</td><td>False</td><td>False</td></tr>
+	</table>`
+	ports, err := parseSTPPorts(docFromString(t, html), discardLogger())
+	if err != nil {
+		t.Fatalf("parseSTPPorts: %v", err)
+	}
+	if len(ports) != 1 {
+		t.Fatalf("got %d ports, want 1 (valueless row dropped): %+v", len(ports), ports)
+	}
+	if ports[0].Name != "1" {
+		t.Errorf("port name = %q, want 1", ports[0].Name)
 	}
 }

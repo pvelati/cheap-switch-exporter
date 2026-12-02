@@ -197,10 +197,7 @@ func (c *ReasyClient) STPPorts(context.Context) ([]STPPort, error) {
 // reads like a wrong password. The body is therefore assembled by hand and only
 // the values go through a JSON encoder.
 func (c *ReasyClient) login(ctx context.Context) (busy bool, err error) {
-	body, err := reasyLoginBody(c.username, c.password)
-	if err != nil {
-		return false, err
-	}
+	body := reasyLoginBody(c.username, c.password)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		c.baseURL+pathReasyLogin, strings.NewReader(body))
 	if err != nil {
@@ -308,27 +305,21 @@ func (c *ReasyClient) get(ctx context.Context, path string) ([]byte, error) {
 // contains '<' (base64 padding '=' shifted by one), and json.Marshal turns that
 // into \u003c by default. The firmware compares the decoded string, not the
 // escape sequence, and answers 101.
-func reasyLoginBody(username, password string) (string, error) {
-	user, err := jsonString(username)
-	if err != nil {
-		return "", fmt.Errorf("encoding username: %w", err)
-	}
-	pass, err := jsonString(password)
-	if err != nil {
-		return "", fmt.Errorf("encoding password: %w", err)
-	}
-	return `{"username":` + user + `, "password": ` + pass + `}`, nil
+func reasyLoginBody(username, password string) string {
+	user := jsonString(username)
+	pass := jsonString(password)
+	return `{"username":` + user + `, "password": ` + pass + `}`
 }
 
 // jsonString encodes a single string as a JSON literal without HTML escaping.
-func jsonString(s string) (string, error) {
+// encoding/json never errors on a Go string (invalid UTF-8 is replaced with
+// U+FFFD and a bytes.Buffer cannot fail), so there is no error to return.
+func jsonString(s string) string {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
-	if err := enc.Encode(s); err != nil {
-		return "", err
-	}
-	return strings.TrimRight(buf.String(), "\n"), nil
+	_ = enc.Encode(s)
+	return strings.TrimRight(buf.String(), "\n")
 }
 
 // obfuscatePassword reproduces the transformation the web UI applies before

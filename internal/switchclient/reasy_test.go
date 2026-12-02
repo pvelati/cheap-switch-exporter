@@ -3,8 +3,10 @@ package switchclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
@@ -103,6 +105,46 @@ func TestParseReasyPortStatisticsEdgeCases(t *testing.T) {
 		{
 			name:    "login page instead of json is missing data",
 			body:    `<!doctype html><html><body>Login</body></html>`,
+			wantErr: true,
+		},
+		{
+			name: "an entry without a port number is ignored",
+			body: `{"list":[{"port":"","portSt":"1","conSt":"1000M/FDX"},
+				{"port":"1","portSt":"1","conSt":"100M/FDX"}]}`,
+			check: func(t *testing.T, ports []Port) {
+				if len(ports) != 1 {
+					t.Fatalf("got %d ports, want 1: %+v", len(ports), ports)
+				}
+				if ports[0].Name != "1" {
+					t.Errorf("port name = %q, want 1", ports[0].Name)
+				}
+			},
+		},
+		{
+			name: "a duplicate port number is reported once",
+			body: `{"list":[{"port":"1","portSt":"1","conSt":"100M/FDX"},
+				{"port":"1","portSt":"0","conSt":"-"}]}`,
+			check: func(t *testing.T, ports []Port) {
+				if len(ports) != 1 {
+					t.Fatalf("got %d ports, want 1: %+v", len(ports), ports)
+				}
+			},
+		},
+		{
+			name: "a name that normalises to empty falls back to the raw value",
+			body: `{"list":[{"port":"Port","portSt":"1","conSt":"100M/FDX"}]}`,
+			check: func(t *testing.T, ports []Port) {
+				if len(ports) != 1 {
+					t.Fatalf("got %d ports, want 1: %+v", len(ports), ports)
+				}
+				if ports[0].Name != "Port" {
+					t.Errorf("port name = %q, want the raw value \"Port\"", ports[0].Name)
+				}
+			},
+		},
+		{
+			name:    "a list whose entries are all unusable is missing data",
+			body:    `{"list":[{"port":"","portSt":"1"}]}`,
 			wantErr: true,
 		},
 	}
@@ -343,10 +385,7 @@ func TestReasyClientWrongPassword(t *testing.T) {
 func TestReasyLoginBody(t *testing.T) {
 	// The separators are part of the protocol: the device rejects the compact
 	// JSON form with errCode 101.
-	body, err := reasyLoginBody("admin", "YVJi")
-	if err != nil {
-		t.Fatalf("reasyLoginBody: %v", err)
-	}
+	body := reasyLoginBody("admin", "YVJi")
 	want := `{"username":"admin", "password": "YVJi"}`
 	if body != want {
 		t.Errorf("body = %q, want %q", body, want)
@@ -355,19 +394,13 @@ func TestReasyLoginBody(t *testing.T) {
 	// The obfuscated password routinely ends in '<' (base64 padding '=' shifted
 	// by one). It must reach the device literally: json.Marshal escapes it to
 	// \u003c and the device answers 101.
-	body, err = reasyLoginBody("admin", "YVI<")
-	if err != nil {
-		t.Fatalf("reasyLoginBody: %v", err)
-	}
+	body = reasyLoginBody("admin", "YVI<")
 	if want := `{"username":"admin", "password": "YVI<"}`; body != want {
 		t.Errorf("body = %q, want %q", body, want)
 	}
 
 	// Values are still escaped properly.
-	body, err = reasyLoginBody(`ad"min`, `a\b`)
-	if err != nil {
-		t.Fatalf("reasyLoginBody: %v", err)
-	}
+	body = reasyLoginBody(`ad"min`, `a\b`)
 	if !strings.Contains(body, `\"min`) || !strings.Contains(body, `a\\b`) {
 		t.Errorf("body is not valid JSON escaping: %q", body)
 	}
@@ -600,5 +633,243 @@ func TestReasyClientCancelledCallDoesNotQueue(t *testing.T) {
 	close(release)
 	if err := <-done; err != nil {
 		t.Errorf("first call: %v", err)
+	}
+}
+
+// reasyPortBefore must keep a total order: numeric IDs by value, everything else
+// after them in lexical order. Each branch is pinned so a change to the
+// strategy is a deliberate one.
+func TestReasyPortBefore(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want bool
+	}{
+		{"2", "10", true},   // both numeric: by value
+		{"10", "2", false},  // both numeric: by value
+		{"5", "5", false},   // equal is not "before"
+		{" 3 ", "4", true},  // whitespace is trimmed before comparing
+		{"2", "1x", true},   // a numeric ID sorts before a non-numeric one
+		{"1x", "2", false},  // and the reverse
+		{"1x", "2x", true},  // both non-numeric: lexical
+		{"2x", "1x", false}, // both non-numeric: lexical
+	}
+	for _, tc := range tests {
+		if got := reasyPortBefore(tc.a, tc.b); got != tc.want {
+			t.Errorf("reasyPortBefore(%q, %q) = %v, want %v", tc.a, tc.b, got, tc.want)
+		}
+	}
+}
+
+// parseReasyLinkSpeed must only accept a complete negotiated mode and must not
+// publish a speed for a value the device never reported.
+func TestParseReasyLinkSpeed(t *testing.T) {
+	tests := []struct {
+		in   string
+		want *uint64
+	}{
+		{"1000M/FDX", ptr(uint64(1000))},
+		{"100M/HDX", ptr(uint64(100))},
+		{"2500M/FDX", ptr(uint64(2500))},
+		{"10m/fdx", ptr(uint64(10))}, // case is folded before matching
+		{"", nil},                    // empty is no sample
+		{"-", nil},                   // a dash is the "no value" marker
+		{"1000Müll", nil},            // a prefix match is not the whole mode
+		{"1000MbpsFull", nil},        // the JSON family spelling, not Reasy
+		// 23 nines overflows a 64-bit integer: the regex matches, the parse fails.
+		{"99999999999999999999999M/FDX", nil},
+	}
+	for _, tc := range tests {
+		got := parseReasyLinkSpeed(tc.in)
+		switch {
+		case tc.want == nil && got != nil:
+			t.Errorf("parseReasyLinkSpeed(%q) = %d, want nil", tc.in, *got)
+		case tc.want != nil && (got == nil || *got != *tc.want):
+			t.Errorf("parseReasyLinkSpeed(%q) = %v, want %d", tc.in, got, *tc.want)
+		}
+	}
+}
+
+// The Reasy firmware exposes no PoE or spanning tree data, so those calls must
+// report "unsupported" rather than fabricate a sample or a zero.
+func TestReasyClientReportsUnsupportedFeatures(t *testing.T) {
+	client := &ReasyClient{}
+	if _, err := client.PoEPorts(context.Background()); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("PoEPorts err = %v, want ErrUnsupported", err)
+	}
+	if _, err := client.PoESystem(context.Background()); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("PoESystem err = %v, want ErrUnsupported", err)
+	}
+	if _, err := client.STPPorts(context.Background()); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("STPPorts err = %v, want ErrUnsupported", err)
+	}
+}
+
+// An HTTP error while logging in must surface as an error, not be misread as
+// "no data" (which would trigger a pointless authorise-and-retry).
+func TestReasyClientLoginHTTPError(t *testing.T) {
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == pathReasyLogin {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	client := NewReasy(Options{
+		Address:  strings.TrimPrefix(srv, "http://"),
+		Username: testUser,
+		Password: testPass,
+		Timeout:  5 * time.Second,
+		Logger:   discardLogger(),
+	})
+	_, err := client.PortStatistics(context.Background())
+	if err == nil {
+		t.Fatal("want an error when the login answers 500")
+	}
+	if !strings.Contains(err.Error(), "unexpected status") {
+		t.Errorf("error = %v, want it to mention the unexpected status", err)
+	}
+}
+
+// Releasing the session must never abort a scrape: logout swallows a failed
+// request and only logs it, so a dead device at logout time is not a scrape error.
+func TestReasyClientLogoutSwallowsConnectionError(t *testing.T) {
+	// Point the client at a port that is no longer listening.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close()
+
+	client := &ReasyClient{
+		baseURL: "http://" + addr,
+		http:    &http.Client{Timeout: 2 * time.Second},
+		logger:  discardLogger(),
+		sem:     make(chan struct{}, 1),
+	}
+	// Must not panic; logout has no return value by design.
+	client.logout(context.Background())
+}
+
+// A response with more ports than maxRows is bounded, not published wholesale.
+func TestParseReasyPortStatisticsBoundsRowCount(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(`{"list":[`)
+	for i := 1; i <= maxRows+10; i++ {
+		if i > 1 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `{"port":"%d","portSt":"1","conSt":"1000M/FDX","sendBy":"1","recvBy":"1","sendPa":"1","recvPa":"1","sendEr":"0","recvEr":"0"}`, i)
+	}
+	b.WriteString("]}")
+	ports, err := parseReasyPortStatistics([]byte(b.String()), discardLogger())
+	if err != nil {
+		t.Fatalf("parseReasyPortStatistics: %v", err)
+	}
+	if len(ports) != maxRows {
+		t.Errorf("got %d ports, want %d (bounded by maxRows)", len(ports), maxRows)
+	}
+}
+
+// When the device answers the login with something that is not JSON, that must
+// be reported as a parse failure, not treated as a successful login.
+func TestReasyClientLoginNonJSON(t *testing.T) {
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == pathReasyLogin {
+			_, _ = w.Write([]byte("<html><body>not json</body></html>"))
+			return
+		}
+		http.NotFound(w, r)
+	})
+	client := NewReasy(Options{
+		Address:  strings.TrimPrefix(srv, "http://"),
+		Username: testUser,
+		Password: testPass,
+		Timeout:  5 * time.Second,
+		Logger:   discardLogger(),
+	})
+	_, err := client.PortStatistics(context.Background())
+	if err == nil {
+		t.Fatal("want an error when the login answer is not JSON")
+	}
+	if !strings.Contains(err.Error(), "not the expected JSON") {
+		t.Errorf("error = %v, want it to mention the non-JSON answer", err)
+	}
+}
+
+// A URL the HTTP client cannot parse must fail the request build for login and
+// get, and must not panic the (deliberately quiet) logout.
+func TestReasyClientRequestBuildErrors(t *testing.T) {
+	client := &ReasyClient{
+		baseURL:  "http://bad host with spaces",
+		http:     &http.Client{Timeout: 2 * time.Second},
+		logger:   discardLogger(),
+		username: testUser,
+		password: obfuscatePassword(testPass),
+		sem:      make(chan struct{}, 1),
+	}
+	if _, err := client.login(context.Background()); err == nil {
+		t.Error("login: want an error when the request cannot be built")
+	}
+	if _, err := client.get(context.Background(), pathReasyStats); err == nil {
+		t.Error("get: want an error when the request cannot be built")
+	}
+	client.logout(context.Background()) // must not panic
+}
+
+// A login request that cannot connect must surface as an error.
+func TestReasyClientLoginConnectionError(t *testing.T) {
+	// Point the client at a port that is no longer listening.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close()
+
+	client := &ReasyClient{
+		baseURL:  "http://" + addr,
+		http:     &http.Client{Timeout: 2 * time.Second},
+		logger:   discardLogger(),
+		username: testUser,
+		password: obfuscatePassword(testPass),
+		sem:      make(chan struct{}, 1),
+	}
+	_, err := client.login(context.Background())
+	if err == nil {
+		t.Fatal("want an error when the login request fails to connect")
+	}
+	if !strings.Contains(err.Error(), "requesting") {
+		t.Errorf("error = %v, want it to mention the request failure", err)
+	}
+}
+
+// A login response body that fails to read mid-stream must surface as a read error.
+func TestReasyClientLoginReadError(t *testing.T) {
+	client := &ReasyClient{
+		baseURL:  "http://127.0.0.1:8080",
+		http:     &http.Client{Timeout: 2 * time.Second, Transport: &failingTransport{}},
+		logger:   discardLogger(),
+		username: testUser,
+		password: obfuscatePassword(testPass),
+		sem:      make(chan struct{}, 1),
+	}
+	_, err := client.login(context.Background())
+	if err == nil {
+		t.Fatal("want an error when reading the login answer fails")
+	}
+	if !strings.Contains(err.Error(), "reading") {
+		t.Errorf("error = %v, want it to mention the read failure", err)
+	}
+}
+
+// A statistics response body that fails to read mid-stream must surface as a read error.
+func TestReasyClientGetReadError(t *testing.T) {
+	client := &ReasyClient{
+		baseURL: "http://127.0.0.1:8080",
+		http:    &http.Client{Timeout: 2 * time.Second, Transport: &failingTransport{}},
+		logger:  discardLogger(),
+		sem:     make(chan struct{}, 1),
+	}
+	_, err := client.get(context.Background(), pathReasyStats)
+	if err == nil {
+		t.Fatal("want an error when reading the response fails")
+	}
+	if !strings.Contains(err.Error(), "reading") {
+		t.Errorf("error = %v, want it to mention the read failure", err)
 	}
 }
