@@ -7,9 +7,18 @@ PROFILE    ?= standard
 COVER_FILE ?= coverage.out
 VERSION    ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 
+# Per-package coverage floors (percent). cover-check fails the build if any
+# package drops below its floor. switchclient sits at 100%; a 99% floor keeps
+# you effectively there without a single new untested branch turning the build
+# red. The others have a little slack so an unrelated change doesn't fail CI.
+COVER_MIN_SWITCHCLIENT ?= 99
+COVER_MIN_COLLECTOR    ?= 95
+COVER_MIN_FAKESWITCH   ?= 95
+COVER_MIN_CONFIG       ?= 90
+
 .DEFAULT_GOAL := help
 .PHONY: help check fmt fmt-fix vet build test race cover cover-html \
-        acceptance lint vuln fake demo tidy clean ci
+        cover-check acceptance lint vuln fake demo tidy clean ci
 
 help: ## Show this help
 	@echo "cheap-switch-exporter"
@@ -21,9 +30,9 @@ help: ## Show this help
 
 ## The one target to run after every change: formatting, static analysis,
 ## build, and the whole test suite under the race detector.
-check: fmt vet build race ## Validate everything (run this after every change)
+check: fmt vet build race cover-check ## Validate everything (run this after every change)
 	@echo
-	@echo "OK: formatting, vet, build and all tests under -race passed."
+	@echo "OK: formatting, vet, build, tests under -race, and coverage floors passed."
 
 fmt: ## Fail if any file is not gofmt-ed
 	@unformatted=$$(gofmt -l .); \
@@ -61,6 +70,29 @@ cover: ## Report test coverage per function
 
 cover-html: cover ## Open the coverage report in a browser
 	$(GO) tool cover -html=$(COVER_FILE)
+
+## Fails the build if any package is below its coverage floor. Unlike 'cover',
+## which only reports, this is a gate: a PR that regresses a package below its
+## floor is rejected.
+cover-check: ## Fail if any package is below its coverage floor
+	@echo "Checking per-package coverage floors..."; \
+	fail=0; \
+	for entry in \
+		"internal/switchclient:$(COVER_MIN_SWITCHCLIENT)" \
+		"internal/collector:$(COVER_MIN_COLLECTOR)" \
+		"internal/fakeswitch:$(COVER_MIN_FAKESWITCH)" \
+		"internal/config:$(COVER_MIN_CONFIG)"; do \
+		pkg=$${entry%%:*}; \
+		min=$${entry##*:}; \
+		actual=$$($(GO) test -count=1 -cover ./$$pkg 2>/dev/null | grep -oE 'coverage: [0-9.]+%' | grep -oE '[0-9.]+'); \
+		printf "  %-26s %5s%%  (floor %s%%)\n" "$$pkg" "$$actual" "$$min"; \
+		awk "BEGIN{exit !($$actual >= $$min)}" || { echo "  FAIL: $$pkg is below the $$min% floor"; fail=1; }; \
+	done; \
+	if [ "$$fail" -eq 0 ]; then \
+		echo "cover-check: all packages at or above their floors"; \
+	else \
+		echo "cover-check: FAILED"; exit 1; \
+	fi
 
 ## Compares go.mod and go.sum before and after, rather than against git, so it
 ## also works with other uncommitted changes in the tree.
@@ -113,7 +145,7 @@ demo: ## Run a fake switch plus the exporter for manual inspection
 	echo; echo "metrics: http://$(EXP_PORT)/metrics   (poe=$(DEMO_POE), firmware=$(DEMO_FIRMWARE))"; echo; \
 	/tmp/cse-exporter -c /tmp/cse-demo.yaml --web.listen-address $(EXP_PORT) --log.level debug
 
-ci: fmt vet tidy build race cover ## Everything CI runs
+ci: fmt vet tidy build race cover cover-check ## Everything CI runs
 
 clean: ## Remove build and test artefacts
 	rm -f $(COVER_FILE) cheap-switch-exporter fakeswitch
