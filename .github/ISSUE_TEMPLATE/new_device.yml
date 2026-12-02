@@ -12,62 +12,69 @@ body:
 
   - type: input
     id: manufacturer
-    label: Manufacturer
-    description: "e.g. Horaco, KeepLink, UGREEN"
+    attributes:
+      label: Manufacturer
+      description: "e.g. Horaco, KeepLink, UGREEN"
     validations:
       required: true
 
   - type: input
     id: model
-    label: Model
-    description: "The exact model number, e.g. ZX-SWTGW218AS"
+    attributes:
+      label: Model
+      description: "The exact model number, e.g. ZX-SWTGW218AS"
     validations:
       required: true
 
   - type: input
     id: firmware
-    label: Firmware version
-    description: "If the web UI shows a firmware version, enter it here (e.g. 1.1.59.4319). Leave blank if not shown."
+    attributes:
+      label: Firmware version
+      description: "If the web UI shows a firmware version, enter it here (e.g. 1.1.59.4319). Leave blank if not shown."
     validations:
       required: false
 
   - type: dropdown
     id: family
-    label: Firmware family (if known)
-    description: "Which web interface does the switch use? Not sure? Pick 'unknown' — we'll figure it out from the captured page."
-    options:
-      - unknown
-      - html (RTL8373-style, scraped from /port.cgi — the default)
-      - json (MaxLinear-based, /port_statistics.json)
-      - reasy (IP-COM/Tenda OEM, /goform/getStatis)
+    attributes:
+      label: Firmware family (if known)
+      description: "Which web interface does the switch use? Not sure? Pick 'unknown' — we'll figure it out from the captured page."
+      options:
+        - unknown
+        - html (RTL8373-style, scraped from /port.cgi — the default)
+        - json (MaxLinear-based, /port_statistics.json)
+        - reasy (IP-COM/Tenda OEM, /goform/getStatis)
     validations:
       required: true
 
   - type: input
     id: exporter_up
-    label: "Value of `exporter_up`"
-    description: "Run the exporter against your switch, then `curl -s localhost:8080/metrics | grep exporter_up`. 1 = the parser got *something*; 0 = it couldn't read the page at all."
+    attributes:
+      label: "Value of `exporter_up`"
+      description: "Run the exporter against your switch, then `curl -s localhost:8080/metrics | grep exporter_up`. 1 = the parser got *something*; 0 = it couldn't read the page at all."
     validations:
       required: true
 
   - type: dropdown
     id: poe
-    label: "Does the switch have PoE?"
-    options:
-      - No
-      - Yes
-      - Not sure
+    attributes:
+      label: "Does the switch have PoE?"
+      options:
+        - "No"
+        - "Yes"
+        - Not sure
     validations:
       required: false
 
   - type: textarea
     id: debug_log
-    label: Debug log
-    description: |
-      Start the exporter with `--log.level=debug` and paste the log here. This
-      names every cell the exporter couldn't interpret — the fastest way to see
-      what differs from the supported layouts.
-    render: log
+    attributes:
+      label: Debug log
+      description: |
+        Start the exporter with `--log.level=debug` and paste the log here. This
+        names every cell the exporter couldn't interpret — the fastest way to see
+        what differs from the supported layouts.
+      render: shell
     validations:
       required: false
 
@@ -102,15 +109,17 @@ body:
 
   - type: textarea
     id: html_page
-    label: Captured statistics HTML
-    description: "Paste the contents of the HTML file you captured (after scrubbing), or attach it as a file."
-    render: html
+    attributes:
+      label: Captured statistics HTML
+      description: "Paste the contents of the HTML file you captured (after scrubbing), or attach it as a file."
+      render: html
     validations:
       required: false
 
   - type: textarea
     id: notes
-    label: Anything else
-    description: "Port count, any odd behaviour, a link to the product page, etc."
+    attributes:
+      label: Anything else
+      description: "Port count, any odd behaviour, a link to the product page, etc."
     validations:
       required: false

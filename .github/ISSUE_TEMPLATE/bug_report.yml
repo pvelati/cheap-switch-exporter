@@ -1,6 +1,5 @@
 name: "Bug report"
 description: "Something isn't working as expected."
-title: ""
 labels: ["bug", "triage"]
 body:
   - type: markdown
@@ -11,79 +10,89 @@ body:
 
   - type: input
     id: version
-    label: Exporter version
-    description: "Output of `--version`, or the container image tag (e.g. 1.0.0)."
+    attributes:
+      label: Exporter version
+      description: "Output of `--version`, or the container image tag (e.g. 1.0.0)."
     validations:
       required: true
 
   - type: dropdown
     id: install
-    label: Installation method
-    options:
-      - Docker (ghcr.io/pvelati/cheap-switch-exporter)
-      - Binary (go build / go run)
-      - From source
+    attributes:
+      label: Installation method
+      options:
+        - Docker (ghcr.io/pvelati/cheap-switch-exporter)
+        - Binary (go build / go run)
+        - From source
     validations:
       required: true
 
   - type: input
     id: device
-    label: Switch model + firmware
-    description: "e.g. Horaco ZX-SWTGW218AS, firmware 2.1.4"
+    attributes:
+      label: Switch model + firmware
+      description: "e.g. Horaco ZX-SWTGW218AS, firmware 2.1.4"
     validations:
       required: false
 
   - type: dropdown
     id: family
-    label: Firmware family
-    options:
-      - html (default)
-      - json
-      - reasy
-      - unknown
+    attributes:
+      label: Firmware family
+      options:
+        - html (default)
+        - json
+        - reasy
+        - unknown
     validations:
       required: false
 
   - type: textarea
     id: config
-    label: Configuration
-    description: "Paste your config.yaml. **Redact the password first** (replace it with `xxx`) — it is not needed to diagnose most problems."
-    render: yaml
+    attributes:
+      label: Configuration
+      description: "Paste your config.yaml. **Redact the password first** (replace it with `xxx`) — it is not needed to diagnose most problems."
+      render: yaml
     validations:
       required: true
 
   - type: input
     id: exporter_up
-    label: "Value of `exporter_up`"
-    description: "`curl -s localhost:8080/metrics | grep exporter_up`"
+    attributes:
+      label: "Value of `exporter_up`"
+      description: "`curl -s localhost:8080/metrics | grep exporter_up`"
     validations:
       required: true
 
   - type: textarea
     id: logs
-    label: Log output
-    description: "Start with `--log.level=debug` and paste the relevant lines."
-    render: log
+    attributes:
+      label: Log output
+      description: "Start with `--log.level=debug` and paste the relevant lines."
+      render: shell
     validations:
       required: true
 
   - type: textarea
     id: expected
-    label: Expected behaviour
-    description: "What did you expect to happen?"
+    attributes:
+      label: Expected behaviour
+      description: "What did you expect to happen?"
     validations:
       required: true
 
   - type: textarea
     id: actual
-    label: Actual behaviour
-    description: "What actually happened?"
+    attributes:
+      label: Actual behaviour
+      description: "What actually happened?"
     validations:
       required: true
 
   - type: textarea
     id: repro
-    label: Steps to reproduce
-    description: "The exact commands to reproduce, if it's reproducible."
+    attributes:
+      label: Steps to reproduce
+      description: "The exact commands to reproduce, if it's reproducible."
     validations:
       required: false
