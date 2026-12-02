@@ -3,7 +3,9 @@ package switchclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -328,5 +330,183 @@ func TestJSONClientReportsPoEUnsupported(t *testing.T) {
 	}
 	if _, err := client.PoESystem(context.Background()); !errors.Is(err, ErrUnsupported) {
 		t.Errorf("PoESystem err = %v, want ErrUnsupported", err)
+	}
+}
+
+// No spanning tree endpoint has been reported for this family, so the method
+// must say so rather than silently returning nothing.
+func TestJSONClientReportsSTPUnsupported(t *testing.T) {
+	client := &JSONClient{}
+	if _, err := client.STPPorts(context.Background()); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("STPPorts err = %v, want ErrUnsupported", err)
+	}
+}
+
+// When there is no session and the authorise call itself fails, that failure
+// must be surfaced, not swallowed into a "no data" retry loop.
+func TestJSONClientAuthorizeFailure(t *testing.T) {
+	client := newJSONClientFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case pathPortStatsJSON:
+			// No session: answer with the login page so readPorts reports ErrNoData.
+			_, _ = w.Write([]byte("<html><body>Login</body></html>"))
+		case pathAuthorize:
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	_, err := client.PortStatistics(context.Background())
+	if err == nil {
+		t.Fatal("want an error when authorisation fails")
+	}
+	if !strings.Contains(err.Error(), "authorisation also failed") {
+		t.Errorf("error = %v, want it to mention the authorisation failure", err)
+	}
+}
+
+// A device that cannot be reached at all must produce a request error, not be
+// misread as "no data" (which would trigger a pointless authorise-and-retry).
+func TestJSONClientGetConnectionError(t *testing.T) {
+	// Point the client at a port that is no longer listening.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close()
+
+	client := NewJSON(Options{
+		Address:  addr,
+		Username: testUser,
+		Password: testPass,
+		Timeout:  2 * time.Second,
+		Logger:   discardLogger(),
+	})
+	_, err := client.PortStatistics(context.Background())
+	if err == nil {
+		t.Fatal("want a connection error when the device is unreachable")
+	}
+}
+
+// A duplicate Port_Id, a non-object entry and an unrecognised Port_Status must
+// not break the parse: the duplicate is dropped, the unreadable entry is
+// skipped, and an unknown state is published as no sample rather than a guess.
+func TestParseJSONPortStatisticsEdgeCases(t *testing.T) {
+	data := `{
+		"Port_1": {"Port_Id":"1","Port_Status":"Enable","Link_Status":"1000MbpsFull","TxGoodPkt":"100","TxBadPkt":"0","RxGoodPkt":"200","RxBadPkt":"0","TxBytes":"1000","RxBytes":"2000"},
+		"Port_2": {"Port_Id":"1","Port_Status":"Enable","Link_Status":"1000MbpsFull","TxGoodPkt":"300","TxBadPkt":"0","RxGoodPkt":"400","RxBadPkt":"0","TxBytes":"3000","RxBytes":"4000"},
+		"Port_3": "not an object",
+		"Port_4": {"Port_Status":"Bogus","Link_Status":"100MbpsFull","TxGoodPkt":"500","TxBadPkt":"0","RxGoodPkt":"600","RxBadPkt":"0","TxBytes":"5000","RxBytes":"6000"}
+	}`
+	ports, err := parseJSONPortStatistics([]byte(data), discardLogger())
+	if err != nil {
+		t.Fatalf("parseJSONPortStatistics: %v", err)
+	}
+	// The duplicated "1" is reported once, the non-object entry is skipped, and
+	// the entry without a Port_Id falls back to its key's index.
+	if len(ports) != 2 {
+		t.Fatalf("got %d ports, want 2: %+v", len(ports), ports)
+	}
+	byName := make(map[string]Port, len(ports))
+	for _, p := range ports {
+		byName[p.Name] = p
+	}
+	if _, ok := byName["1"]; !ok {
+		t.Errorf("port 1 missing from %+v", ports)
+	}
+	got := byName["4"]
+	if got.Name != "4" {
+		t.Errorf("missing Port_Id should fall back to index 4, got %+v", got)
+	}
+	if got.Enabled != nil {
+		t.Errorf("port 4 Enabled = %v, want nil for an unrecognised state", *got.Enabled)
+	}
+	// A recognised link status is still reported alongside the unknown one.
+	if !boolEq(got.LinkUp, true) {
+		t.Errorf("port 4 LinkUp = %v, want true", got.LinkUp)
+	}
+}
+
+// A "Port_N" key whose N is not a number is skipped, and a link status the
+// exporter does not recognise is published as no sample.
+func TestParseJSONPortStatisticsEdgeBranches(t *testing.T) {
+	data := `{
+		"Port_1": {"Port_Id":"1","Port_Status":"Enable","Link_Status":"Negotiating","TxGoodPkt":"100","TxBadPkt":"0","RxGoodPkt":"200","RxBadPkt":"0","TxBytes":"1000","RxBytes":"2000"},
+		"Port_abc": {"Port_Id":"abc","Port_Status":"Enable","Link_Status":"1000MbpsFull","TxGoodPkt":"1","TxBadPkt":"0","RxGoodPkt":"1","RxBadPkt":"0","TxBytes":"1","RxBytes":"1"}
+	}`
+	ports, err := parseJSONPortStatistics([]byte(data), discardLogger())
+	if err != nil {
+		t.Fatalf("parseJSONPortStatistics: %v", err)
+	}
+	// Port_abc is skipped (non-numeric index), leaving only port 1.
+	if len(ports) != 1 {
+		t.Fatalf("got %d ports, want 1: %+v", len(ports), ports)
+	}
+	// "Negotiating" is not a recognised link status: no sample is published.
+	if ports[0].LinkUp != nil {
+		t.Errorf("port 1 LinkUp = %v, want nil for an unrecognised status", *ports[0].LinkUp)
+	}
+}
+
+// A speed that matches the regex but overflows a 64-bit integer means the link
+// is up, with no speed published: the device never reported that value.
+func TestParseJSONLinkStatusOverflow(t *testing.T) {
+	up, speed := parseJSONLinkStatus("99999999999999999999999Mbps")
+	if !boolEq(up, true) {
+		t.Errorf("up = %v, want true for an overflowed speed", up)
+	}
+	if speed != nil {
+		t.Errorf("speed = %d, want nil for an overflowed value", *speed)
+	}
+}
+
+// A response with more ports than maxRows is bounded, not published wholesale:
+// one compromised or buggy device should not create an unbounded series.
+func TestParseJSONPortStatisticsBoundsRowCount(t *testing.T) {
+	var b strings.Builder
+	b.WriteString("{")
+	for i := 1; i <= maxRows+10; i++ {
+		if i > 1 {
+			b.WriteString(",")
+		}
+		fmt.Fprintf(&b, `"Port_%d": {"Port_Id":"%d","Port_Status":"Enable","Link_Status":"1000MbpsFull","TxGoodPkt":"1","TxBadPkt":"0","RxGoodPkt":"1","RxBadPkt":"0","TxBytes":"1","RxBytes":"1"}`, i, i)
+	}
+	b.WriteString("}")
+	ports, err := parseJSONPortStatistics([]byte(b.String()), discardLogger())
+	if err != nil {
+		t.Fatalf("parseJSONPortStatistics: %v", err)
+	}
+	if len(ports) != maxRows {
+		t.Errorf("got %d ports, want %d (bounded by maxRows)", len(ports), maxRows)
+	}
+}
+
+// A URL the HTTP client cannot parse must fail the request build.
+func TestJSONClientGetRequestBuildError(t *testing.T) {
+	client := &JSONClient{
+		baseURL: "http://bad host with spaces",
+		http:    &http.Client{Timeout: 2 * time.Second},
+		logger:  discardLogger(),
+	}
+	_, err := client.get(context.Background(), pathPortStatsJSON, "")
+	if err == nil {
+		t.Fatal("want an error when the request cannot be built")
+	}
+	if !strings.Contains(err.Error(), "building request") {
+		t.Errorf("error = %v, want it to mention building the request", err)
+	}
+}
+
+// A response body that fails to read mid-stream must surface as a read error.
+func TestJSONClientGetReadError(t *testing.T) {
+	client := &JSONClient{
+		baseURL: "http://127.0.0.1:8080",
+		http:    &http.Client{Timeout: 2 * time.Second, Transport: &failingTransport{}},
+		logger:  discardLogger(),
+	}
+	_, err := client.get(context.Background(), pathPortStatsJSON, "")
+	if err == nil {
+		t.Fatal("want an error when reading the response fails")
+	}
+	if !strings.Contains(err.Error(), "reading") {
+		t.Errorf("error = %v, want it to mention the read failure", err)
 	}
 }

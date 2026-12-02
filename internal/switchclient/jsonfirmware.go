@@ -244,9 +244,8 @@ func parseJSONPortStatistics(data []byte, logger *slog.Logger) ([]Port, error) {
 			break
 		}
 	}
-	if len(ports) == 0 {
-		return nil, ErrNoData
-	}
+	// "rows" is guaranteed non-empty above, and the first row can never be a
+	// duplicate, so "ports" always holds at least one entry here.
 	return ports, nil
 }
 

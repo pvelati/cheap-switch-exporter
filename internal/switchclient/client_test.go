@@ -564,3 +564,137 @@ func TestClientSTP(t *testing.T) {
 		t.Errorf("page = %q, want stp_port", got)
 	}
 }
+
+// When the device is logged out and the login itself is refused, that failure
+// must be surfaced rather than retried into a loop.
+func TestClientLoginRefused(t *testing.T) {
+	client := newClientFor(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case pathPortStats:
+			// Not logged in: answer with the login page so parsing reports ErrNoData.
+			_, _ = w.Write([]byte("<html><body>Login</body></html>"))
+		case pathLogin:
+			w.WriteHeader(http.StatusInternalServerError)
+		default:
+			http.NotFound(w, r)
+		}
+	}, 5*time.Second)
+
+	_, err := client.PortStatistics(context.Background())
+	if err == nil {
+		t.Fatal("want an error when the login is refused")
+	}
+	if !strings.Contains(err.Error(), "authentication also failed") {
+		t.Errorf("error = %v, want it to mention the authentication failure", err)
+	}
+}
+
+// A nil logger must not panic the constructor; it falls back to a discard logger.
+func TestNewWithNilLogger(t *testing.T) {
+	client := New(Options{
+		Address:  "127.0.0.1:1",
+		Username: testUser,
+		Password: testPass,
+		Timeout:  time.Second,
+		Logger:   nil,
+	})
+	if client == nil {
+		t.Fatal("New returned nil with a nil logger")
+	}
+	if client.logger == nil {
+		t.Error("want New to install a fallback logger")
+	}
+}
+
+// failingTransport returns a 200 response whose body fails to read: that is how
+// a network error mid-body surfaces to io.ReadAll in the clients.
+type failingTransport struct{}
+
+func (f *failingTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Body:       io.NopCloser(failingReader{}),
+		Header:     make(http.Header),
+	}, nil
+}
+
+type failingReader struct{}
+
+func (f failingReader) Read(p []byte) (int, error) {
+	return 0, errors.New("simulated mid-body read failure")
+}
+
+// A URL the HTTP client cannot parse must fail the request build, not hang.
+func TestClientLoginRequestBuildError(t *testing.T) {
+	client := &Client{
+		baseURL: "http://bad host with spaces",
+		http:    &http.Client{Timeout: 2 * time.Second},
+		logger:  discardLogger(),
+		body:    "username=admin&password=s3cret",
+	}
+	err := client.login(context.Background())
+	if err == nil {
+		t.Fatal("want an error when the login request cannot be built")
+	}
+	if !strings.Contains(err.Error(), "building login request") {
+		t.Errorf("error = %v, want it to mention building the login request", err)
+	}
+}
+
+func TestClientFetchRequestBuildError(t *testing.T) {
+	client := &Client{
+		baseURL: "http://bad host with spaces",
+		http:    &http.Client{Timeout: 2 * time.Second},
+		logger:  discardLogger(),
+		body:    "username=admin&password=s3cret",
+	}
+	_, err := client.fetch(context.Background(), pathPortStats)
+	if err == nil {
+		t.Fatal("want an error when the fetch request cannot be built")
+	}
+	if !strings.Contains(err.Error(), "building request") {
+		t.Errorf("error = %v, want it to mention building the request", err)
+	}
+}
+
+// A login request that cannot connect must surface as an error, not be retried
+// into a loop.
+func TestClientLoginConnectionError(t *testing.T) {
+	// Point the client at a port that is no longer listening.
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	addr := strings.TrimPrefix(srv.URL, "http://")
+	srv.Close()
+
+	client := New(Options{
+		Address:  addr,
+		Username: testUser,
+		Password: testPass,
+		Timeout:  2 * time.Second,
+		Logger:   discardLogger(),
+	})
+	err := client.login(context.Background())
+	if err == nil {
+		t.Fatal("want an error when the login request fails to connect")
+	}
+	if !strings.Contains(err.Error(), "requesting") {
+		t.Errorf("error = %v, want it to mention the request failure", err)
+	}
+}
+
+// A response body that fails to read mid-stream must surface as a parse error:
+// goquery reads the body and reports the failure rather than a half-parsed page.
+func TestClientFetchReadError(t *testing.T) {
+	client := New(Options{
+		Address:  "127.0.0.1:8080",
+		Username: testUser,
+		Password: testPass,
+		Timeout:  2 * time.Second,
+		Logger:   discardLogger(),
+	})
+	// Replace the transport with one whose response body fails to read.
+	client.http.Transport = &failingTransport{}
+	_, err := client.fetch(context.Background(), pathPortStats)
+	if err == nil {
+		t.Fatal("want an error when reading the response fails")
+	}
+}
