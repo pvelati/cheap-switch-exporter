@@ -185,6 +185,14 @@ func TestValidateAddress(t *testing.T) {
 		"192.168.1.1:70000",
 		"192.168.1.1:http",
 		"switch lan",
+		// IPv6 literals: the bracketed form is the only one accepted, and each
+		// malformed variant below exercises a distinct rejection path.
+		"[fd00::1",        // unterminated literal
+		"[not-an-ip]",     // not a valid IPv6 address
+		"[fd00::1]x",      // trailing characters without a leading colon
+		"[fd00::1]:70000", // out-of-range port after the literal
+		"fd00::1",         // bare IPv6, not bracketed
+		":80",             // empty host
 	}
 	for _, addr := range invalid {
 		if err := validateAddress(addr); err == nil {
