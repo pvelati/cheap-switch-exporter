@@ -1,14 +1,8 @@
 # Cheap Switch Exporter
 
-Prometheus Exporter for low-cost network switches without SNMP support
-
-## Overview
-
-This Prometheus exporter retrieves port statistics from switches that lack SNMP functionality, by scraping the device's web interface.
-
-## Purpose
-
-Many budget-friendly network switches do not support standard SNMP monitoring. This exporter provides a workaround by scraping port statistics directly from the switch's web interface.
+Prometheus exporter for budget network switches without SNMP. It scrapes port
+statistics — and optionally PoE and spanning tree — directly from the device's
+web interface.
 
 ## Supported Devices
 
@@ -24,6 +18,9 @@ Many budget-friendly network switches do not support standard SNMP monitoring. T
 | Sodola | SL-SWTG124AS | Verified | @dennyreiter |
 | Goodtop | ZX310S-8T2XS | Untested, `firmware: json` | @jauling |
 | UGREEN | CM933 (65956) | Verified, `firmware: reasy` | @AdaptiveThinking |
+
+Firmware versions each device was verified on, and the metrics each firmware
+family publishes: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Installation
 
@@ -144,47 +141,29 @@ TLS is served with a minimum version of TLS 1.2. `/healthz` is intentionally lef
 
 ### Firmware families
 
-Two device families are supported. `firmware: html` is the default and covers
-the RTL8373-style devices in the table above, whose statistics are scraped from
-`/port.cgi`.
+Three families share one `switchclient` package; all satisfy the same interface,
+so the collector doesn't know which is in use.
 
-`firmware: json` covers MaxLinear based devices that authenticate through
-`/authorize` and serve `/port_statistics.json`, reported for the Goodtop
-ZX310S-8T2XS in [issue #6](https://github.com/pvelati/cheap-switch-exporter/issues/6).
-Two differences worth knowing:
+| `firmware:` | Devices | Statistics endpoint | Credentials |
+|---|---|---|---|
+| `html` (default) | RTL8373-style (most of the table) | `/port.cgi` | `md5(user+pass)` token |
+| `json` | MaxLinear-based (Goodtop) | `/port_statistics.json` | `md5(user)` + `md5(pass)` |
+| `reasy` | IP-COM/Tenda OEM (UGREEN CM933) | `/goform/getStatis` | base64 password, every 2nd char decremented |
 
-- It reports the negotiated link speed, so `port_link_speed_mbps` is published.
-  The HTML family does not expose it and omits the metric.
-- No PoE endpoint has been reported for it, so `poe: true` together with
-  `firmware: json` is refused at startup rather than failing every scrape.
+Differences worth knowing:
 
-This family is implemented from the protocol and payload in the issue and
-verified against an emulated device. Nobody has confirmed it against real
-hardware yet; reports welcome.
+- **`json`** reports the negotiated link speed (`port_link_speed_mbps`), which
+  the HTML family omits. It has no PoE endpoint, so `poe: true` + `firmware: json`
+  is refused at startup.
+- **`reasy`** logs in at the start of each scrape and out at the end, rather than
+  holding one of the device's few session slots. It has no administrative port
+  state (no `port_state` sample), and its packet counters are labelled
+  "Sent"/"Received" without stating whether errored frames are included, so
+  `port_tx_good_pkt`/`port_rx_good_pkt` are not published (the error counters are).
 
-`firmware: reasy` covers the Reasy web interface of the IP-COM/Tenda OEM family,
-reported for the UGREEN CM933 5-port switch. Three things are different from the
-other two families, and all three are load-bearing:
-
-- The credentials are neither an md5 token nor two separate hashes: the password
-  is base64-encoded and every second character is decremented by one, and the
-  request body has to be byte-identical to what the web UI sends —
-  `{"username":"admin", "password": "<obf>"}`, with the spaces after the comma
-  and after the colon of the password field. A compact JSON body, or one with
-  HTML-escaped values, is answered with `errCode 101`, which reads like a wrong
-  password.
-- The device hands out a small number of concurrent sessions. A CM933 on
-  firmware 1.1.59.4319 accepted three and answered further logins with
-  `errCode 140`, which its web UI renders as "The maximum number of online users
-  has been reached". That code does not reliably mean the login failed - a
-  session was created and served data in the same run - so the exporter tries
-  the statistics request and only then reports the session as exhausted.
-- Statistics come from `/goform/getStatis`: packet counters, byte counters and
-  the negotiated speed per port, but no administrative port state, so no
-  `port_state` sample is published for this family. Its packet counters are
-  labelled "Sent"/"Received" and do not say whether errored frames are included,
-  so `port_tx_good_pkt` and `port_rx_good_pkt` are not published either — the
-  error counters are.
+The credential schemes differ and are intentionally not unified. For the
+load-bearing quirks — why the Reasy body can't be tidied, what `errCode 140`
+means — see [AGENTS.md](AGENTS.md).
 
 ### Polling behaviour
 
@@ -192,26 +171,21 @@ other two families, and all three are load-bearing:
 
 ### Session handling
 
-These web interfaces are session based. Some firmwares (Horaco HC-SWTGW218AS, Binardat) serve the login page with HTTP 200 once no session exists, which used to make the exporter return values only while a browser happened to be logged in.
+These web interfaces are session-based. Some firmwares serve the login page with
+HTTP 200 once no session exists, which used to make the exporter return values
+only while a browser happened to be logged in.
 
-The exporter now authenticates lazily: it requests the statistics page, and only if the answer contains no data does it `POST /login.cgi` and retry once. On firmwares that need no handshake this costs nothing, and a session cookie issued by the device is stored and replayed. Persistent failure means the credentials are wrong or the page layout is unsupported, and shows up as `exporter_up 0` with the reason in the log.
+The HTML/JSON families authenticate **lazily**: request the statistics page, and
+only if the answer has no data, `POST /login.cgi` and retry once. A device-issued
+session cookie is stored and replayed. Persistent failure (wrong credentials or
+an unsupported layout) shows up as `exporter_up 0` with the reason in the log.
 
 `firmware: reasy` takes the opposite route: it logs in at the start of a scrape
-and out again at the end of it, instead of holding one of the device's few
-session slots for hours. The consequence is that `exporter_session_active` is 0
-between scrapes (that is what the device sees, not a defect) while
-`exporter_session_reauths_total` grows by roughly one per scrape. If the device
-is out of slots and serves no data either, the scrape fails with a message
-naming `errCode 140` rather than looking like a wrong password; the error keeps
-its original cause, and `140` is only called an exhausted session when the device
-answered with its login page.
-
-The release runs on a deadline of its own (5 s) that is not cancelled when the
-scrape deadline expires: a statistics request that timed out is exactly the case
-where the session still has to be given back, or it blocks one of the device's
-slots until the device's idle timeout. Login, request and logout of one client
-are serialized, so two concurrent scrapes cannot read with each other's session
-and log each other out.
+and out at the end, instead of holding one of the device's few session slots for
+hours. So `exporter_session_active` is 0 between scrapes (what the device sees,
+not a defect), while `exporter_session_reauths_total` grows by roughly one per
+scrape. Login, request, and logout of one client are serialized, so concurrent
+scrapes can't read with each other's session and log each other out.
 
 ## Exposed Metrics
 
@@ -284,15 +258,17 @@ Run this after every change:
 make check
 ```
 
-It checks formatting, runs `go vet`, builds both binaries and runs the whole test
-suite under the race detector. It takes a few seconds and needs no hardware.
+It checks formatting, runs `go vet`, builds both binaries, runs the whole test
+suite under the race detector, and enforces the per-package coverage floors. It
+takes a few seconds and needs no hardware.
 
 | Target | What it does |
 |--------|--------------|
-| `make check` | **The one to run after every change** |
+| `make check` | **The one to run after every change** (includes the coverage gate) |
 | `make test` / `make race` | Tests, with or without the race detector |
 | `make acceptance` | Only the black-box suite, verbose, one subtest per emulated firmware |
 | `make cover` | Coverage summary (`make cover-html` for the browser view) |
+| `make cover-check` | **Coverage gate**: fails if a package is below its floor (`COVER_MIN_*`) |
 | `make tidy` | Verify `go.mod` and `go.sum` are tidy |
 | `make lint` | `golangci-lint`, if installed |
 | `make vuln` | Scan dependencies with `govulncheck` |
@@ -459,33 +435,26 @@ make demo PROFILE=myprofile
 
 ### 5. Open the pull request
 
-Include the model, the firmware version if the web UI shows one, and whether PoE
-was tested. Run `make check` first.
+Include the model, the **firmware version** (the web UI usually shows it on the
+login or status page), whether PoE was tested, and your GitHub handle. The
+model, firmware version and handle go into
+[COMPATIBILITY.md](COMPATIBILITY.md), so a future "does it work?" can be
+answered with a version, not just a name. Run `make check` first.
 
 ## Contributing
 
-1. Fork the repository
-2. Create your feature branch
-3. Commit your changes
-4. Push to the branch
-5. Create a new Pull Request
-
-Run `make check` before opening a pull request.
+Fork, branch, commit, push, open a pull request. Run `make check` before
+opening one. New devices: see [Adding a new device](#adding-a-new-device).
 
 ## AI-assisted development
 
-Parts of this project, including the package layout, the test suite and the
-device simulator, were written with the help of AI coding tools. Everything is
-reviewed by a human before merging and has to pass `make check`, which builds
-both binaries and runs the whole suite under the race detector.
+Parts of this project were written with AI coding tools. Everything is reviewed
+by a human before merging and has to pass `make check`. AI assistance is
+welcome in contributions too; working, reviewed code is required.
 
-The same expectation applies to contributions: AI assistance is welcome, working
-and reviewed code is required.
-
-If you point an agent at this repository, [`AGENTS.md`](AGENTS.md) records the
-invariants it needs to respect: which device quirks are load-bearing, why
-OpenMetrics is disabled, what must not be renamed, and which decisions have
-already been settled.
+[`AGENTS.md`](AGENTS.md) records the invariants an agent (or a human) needs to
+respect: which device quirks are load-bearing, why OpenMetrics is disabled,
+what must not be renamed, and which decisions are settled.
 
 ## Limitations
 
@@ -496,8 +465,4 @@ already been settled.
 
 ## License
 
-MIT License, see [LICENSE](LICENSE) file.
-
-## Issues
-
-Report issues on the GitHub repository's issue tracker.
+MIT License, see [LICENSE](LICENSE).

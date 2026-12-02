@@ -21,9 +21,11 @@ poe: false
 stp: false
 
 # How the device exposes its statistics.
-#   html  the RTL8373 style web interface, scraped from /port.cgi (default)
-#   json  MaxLinear based devices serving /port_statistics.json
+#   html   the RTL8373 style web interface, scraped from /port.cgi (default)
+#   json   MaxLinear based devices serving /port_statistics.json
+#   reasy  IP-COM/Tenda OEM family (UGREEN CM933), served from /goform/getStatis
 # The json family also reports port_link_speed_mbps and does not support poe.
+# The reasy family reports port_link_speed_mbps and does not support poe or stp.
 firmware: html
 
 # Optional hardening of the exporter's own endpoint. Everything below can be
