@@ -1,0 +1,17 @@
+# Controls what happens when someone opens an issue that isn't a new-device
+# report or a bug report.
+blank_issues_enabled: false
+
+contact_links:
+  - name: "Add a new device"
+    url: https://github.com/pvelati/cheap-switch-exporter/issues/new?template=new_device.yml
+    about: "Your switch model isn't in the compatibility matrix yet."
+  - name: "Report a bug"
+    url: https://github.com/pvelati/cheap-switch-exporter/issues/new?template=bug_report.yml
+    about: "Something isn't working as expected."
+  - name: "Dashboards and alerting rules"
+    url: https://github.com/pvelati/cheap-switch-exporter/tree/main/dashboards
+    about: "Example Grafana dashboard and Prometheus alerting rules."
+  - name: "Compatibility matrix"
+    url: https://github.com/pvelati/cheap-switch-exporter/blob/main/COMPATIBILITY.md
+    about: "Verified devices, firmware versions, and per-family metrics."
