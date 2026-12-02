@@ -66,16 +66,18 @@ it is offered. Renaming the counters is the real fix and needs a major version.
 `exporter_build_info` must appear even when the device is unreachable. A series
 that disappears exactly when things break cannot be alerted on.
 
-**Two firmware families share one package.** `switchclient.Client` scrapes HTML
-and `switchclient.JSONClient` reads `/port_statistics.json`. Both satisfy
+**Three firmware families share one package.** `switchclient.Client` scrapes
+HTML, `switchclient.JSONClient` reads `/port_statistics.json` and
+`switchclient.ReasyClient` talks to the `/goform` API. All satisfy
 `collector.SwitchClient`, so the collector does not know which is in use. Shared
-helpers (`parseUint`, `parseEnabled`, `normalizePortName`, `md5Hex`) are reused
-deliberately; keep new device support inside this seam rather than teaching the
-collector about firmwares.
+helpers (`parseUint`, `parseEnabled`, `normalizePortName`, `md5Hex`,
+`sessionState`) are reused deliberately; keep new device support inside this seam
+rather than teaching the collector about firmwares.
 
 Their credential schemes differ and must not be unified: the HTML family sends
 one `md5(username+password)` token, the JSON family hashes the two separately as
-`loginusr` and `loginpwd`.
+`loginusr` and `loginpwd`, and the Reasy family sends base64 with every second
+character decremented by one.
 
 **Device quirks are load-bearing.** Each of these is required by a specific
 firmware and must not be tidied away:
@@ -87,6 +89,16 @@ firmware and must not be tidied away:
   names, non-breaking spaces
 - lazy login: `POST /login.cgi` only after an empty answer, then one retry
   (issues #19 and #8)
+- the Reasy credential body is compared **byte for byte** by the firmware:
+  `{"username":"admin", "password": "<obf>"}` with the spaces, and the values
+  must not be JSON-HTML-escaped (`json.Marshal` turns the `<` of the obfuscated
+  password into `\u003c`). Both mistakes are answered with `errCode 101`, which
+  looks like a wrong password
+- `errCode 140` from the Reasy login means "out of session slots", not "login
+  failed": a session was created and served data anyway. Only the statistics
+  request decides, so `login` reports it as `busy` instead of as an error
+- the Reasy family logs out at the end of every scrape; it must not hold one of
+  the few session slots the device hands out
 
 **Never log credentials.** `Config.String()` redacts secrets and the auth token
 is password-equivalent. Do not add a debug print of a request or a config struct.

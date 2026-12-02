@@ -343,6 +343,15 @@ func (s *sessionState) record(active, reauth bool) {
 	s.on = active
 }
 
+// closed marks the session as released without touching the counter. The Reasy
+// family needs it: it logs out at the end of every scrape, so the gauge has to
+// fall back to 0 while the counter keeps its history.
+func (s *sessionState) closed() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.on = false
+}
+
 func (s *sessionState) reauths() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()

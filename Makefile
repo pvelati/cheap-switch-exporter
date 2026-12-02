@@ -97,17 +97,20 @@ fake: ## Run a fake switch (PROFILE=standard|quirks|keeplink|session|binardat|po
 ## point the demo at a real switch if the developer has one configured.
 demo: DEMO_POE = $(if $(filter poe,$(PROFILE)),true,false)
 demo: DEMO_STP = $(if $(filter stp,$(PROFILE)),true,false)
+# Profiles that speak their own protocol need the matching firmware setting;
+# without it the demo would run the HTML client against a JSON or goform device.
+demo: DEMO_FIRMWARE = $(if $(filter maxlinear,$(PROFILE)),json,$(if $(filter reasy,$(PROFILE)),reasy,html))
 demo: ## Run a fake switch plus the exporter for manual inspection
 	@$(GO) build -o /tmp/cse-fakeswitch ./cmd/fakeswitch
 	@$(GO) build -o /tmp/cse-exporter .
-	@printf 'address: "%s"\nusername: admin\npassword: admin\npoll_rate_seconds: 0\ntimeout_seconds: 5\npoe: %s\nstp: %s\n' \
-		'$(FAKE_PORT)' '$(DEMO_POE)' '$(DEMO_STP)' > /tmp/cse-demo.yaml
+	@printf 'address: "%s"\nusername: admin\npassword: admin\npoll_rate_seconds: 0\ntimeout_seconds: 5\npoe: %s\nstp: %s\nfirmware: %s\n' \
+		'$(FAKE_PORT)' '$(DEMO_POE)' '$(DEMO_STP)' '$(DEMO_FIRMWARE)' > /tmp/cse-demo.yaml
 	@chmod 600 /tmp/cse-demo.yaml
 	@/tmp/cse-fakeswitch -profile $(PROFILE) -listen $(FAKE_PORT) & \
 	fake_pid=$$!; \
 	trap 'kill $$fake_pid 2>/dev/null; rm -f /tmp/cse-fakeswitch /tmp/cse-exporter /tmp/cse-demo.yaml' EXIT INT TERM; \
 	sleep 1; \
-	echo; echo "metrics: http://$(EXP_PORT)/metrics   (poe=$(DEMO_POE))"; echo; \
+	echo; echo "metrics: http://$(EXP_PORT)/metrics   (poe=$(DEMO_POE), firmware=$(DEMO_FIRMWARE))"; echo; \
 	/tmp/cse-exporter -c /tmp/cse-demo.yaml --web.listen-address $(EXP_PORT) --log.level debug
 
 ci: fmt vet tidy build race cover ## Everything CI runs

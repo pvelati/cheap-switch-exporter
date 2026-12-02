@@ -79,10 +79,13 @@ func TestEveryProfileIsServable(t *testing.T) {
 	for _, p := range Profiles() {
 		t.Run(string(p), func(t *testing.T) {
 			srv, _ := serve(t, Options{Profile: p, Delay: 10 * time.Millisecond})
-			// The JSON family serves a different endpoint entirely.
+			// The JSON and goform families serve different endpoints entirely.
 			path := pathPortStats
 			if p.UsesJSON() {
 				path = pathStatsJSON
+			}
+			if p.UsesReasy() {
+				path = pathReasyStats
 			}
 			status, body := fetch(t, srv, path, nil)
 
@@ -472,5 +475,124 @@ func TestNonSTPProfilesDoNotServeSTPPage(t *testing.T) {
 	srv, _ := serve(t, Options{Profile: ProfileStandard})
 	if status, _ := fetch(t, srv, pathSTPPorts+"?page=stp_port", nil); status != http.StatusNotFound {
 		t.Errorf("status = %d, want 404", status)
+	}
+}
+
+// The Reasy profile is the only one that authenticates with a JSON body, serves
+// one session at a time and refuses a body that is not byte-identical to what
+// the web UI sends. All three are load-bearing for the exporter.
+func TestReasyProfileSession(t *testing.T) {
+	srv, _ := serve(t, Options{Profile: ProfileReasy, Ports: 4, Seed: 1,
+		Username: "admin", Password: "geheim"})
+
+	post := func(body string) (int, string, []*http.Cookie) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodPost, srv.URL+pathReasyLogin, //nolint:noctx // test helper
+			strings.NewReader(body))
+		if err != nil {
+			t.Fatalf("building login: %v", err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("POST %s: %v", pathReasyLogin, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return resp.StatusCode, string(data), resp.Cookies()
+	}
+
+	// The compact form is what a naive JSON encoder produces, and the device
+	// rejects it.
+	if _, body, _ := post(`{"username":"admin","password":"` + reasyObfuscate("geheim") + `"}`); body != `{"errCode":"101"}` {
+		t.Errorf("compact body answered %q, want errCode 101", body)
+	}
+
+	status, body, cookies := post(`{"username":"admin", "password": "` + reasyObfuscate("geheim") + `"}`)
+	if status != http.StatusOK || body != `{"errCode":"0"}` {
+		t.Fatalf("login = %d %q, want 200 errCode 0", status, body)
+	}
+	if len(cookies) == 0 {
+		t.Fatal("login handed out no session cookie")
+	}
+
+	// The firmware hands out a few sessions; the one after the last slot is
+	// answered with errCode 140.
+	var more []*http.Cookie
+	for i := 1; i < reasySessionLimit; i++ {
+		_, b, c := post(`{"username":"admin", "password": "` + reasyObfuscate("geheim") + `"}`)
+		if b != `{"errCode":"0"}` || len(c) == 0 {
+			t.Fatalf("login %d = %q, want errCode 0 with a cookie", i+1, b)
+		}
+		more = append(more, c[0])
+	}
+	if _, b, _ := post(`{"username":"admin", "password": "` + reasyObfuscate("geheim") + `"}`); b != `{"errCode":"140"}` {
+		t.Errorf("login beyond the last slot answered %q, want errCode 140", b)
+	}
+	// Credentials are checked before the slot limit: a broken body is answered
+	// with 101 even when the device is full.
+	if _, b, _ := post(`{"username":"admin","password":"x"}`); b != `{"errCode":"101"}` {
+		t.Errorf("broken body with full slots answered %q, want errCode 101", b)
+	}
+
+	stats := func(cookie *http.Cookie) string {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+pathReasyStats, nil) //nolint:noctx // test helper
+		if err != nil {
+			t.Fatalf("building request: %v", err)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", pathReasyStats, err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		return string(data)
+	}
+
+	if got := stats(nil); strings.Contains(got, `"portSt"`) {
+		t.Error("statistics served without a session")
+	}
+	got := stats(cookies[0])
+	if !strings.Contains(got, `"port":"1"`) || !strings.Contains(got, `"portSt"`) {
+		t.Errorf("statistics = %q, want the goform payload", got)
+	}
+
+	logout := func(cookie *http.Cookie) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+pathReasyLogout, nil) //nolint:noctx // test helper
+		if err != nil {
+			t.Fatalf("building logout: %v", err)
+		}
+		if cookie != nil {
+			req.AddCookie(cookie)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatalf("GET %s: %v", pathReasyLogout, err)
+		}
+		_ = resp.Body.Close()
+	}
+
+	// A logout without a session cookie must not end anybody else's session.
+	logout(nil)
+	if got := stats(more[len(more)-1]); !strings.Contains(got, `"portSt"`) {
+		t.Error("a cookie-less logout ended another client's session")
+	}
+
+	// A logout ends exactly the session that presents the cookie: the slot is
+	// free again for the next client, and the other sessions keep working.
+	logout(cookies[0])
+	if got := stats(cookies[0]); strings.Contains(got, `"portSt"`) {
+		t.Error("statistics served for a session that was logged out")
+	}
+	if got := stats(more[len(more)-1]); !strings.Contains(got, `"portSt"`) {
+		t.Error("logging out one session ended another one")
+	}
+	if _, body, _ := post(`{"username":"admin", "password": "` + reasyObfuscate("geheim") + `"}`); body != `{"errCode":"0"}` {
+		t.Errorf("login after logout answered %q, want errCode 0", body)
 	}
 }

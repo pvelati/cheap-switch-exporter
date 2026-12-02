@@ -90,6 +90,9 @@ const (
 	// FirmwareJSON reads /port_statistics.json, as served by MaxLinear based
 	// devices such as the Goodtop ZX310S-8T2XS. See issue #6.
 	FirmwareJSON = "json"
+	// FirmwareReasy reads /goform/getStatis, as served by the Reasy web
+	// interface of the IP-COM/Tenda OEM family (UGREEN CM933).
+	FirmwareReasy = "reasy"
 )
 
 // FirmwareOrDefault returns the configured firmware family, defaulting to HTML.
@@ -229,8 +232,17 @@ func (c Config) Validate() error {
 		if c.STP {
 			return fmt.Errorf("stp is not supported with firmware: %s", FirmwareJSON)
 		}
+	case FirmwareReasy:
+		// Same reasoning as above: the Reasy web interface has neither page.
+		if bool(c.PoE) {
+			return fmt.Errorf("poe is not supported with firmware: %s", FirmwareReasy)
+		}
+		if c.STP {
+			return fmt.Errorf("stp is not supported with firmware: %s", FirmwareReasy)
+		}
 	default:
-		return fmt.Errorf("firmware must be %q or %q, got %q", FirmwareHTML, FirmwareJSON, c.Firmware)
+		return fmt.Errorf("firmware must be %q, %q or %q, got %q",
+			FirmwareHTML, FirmwareJSON, FirmwareReasy, c.Firmware)
 	}
 	return c.Web.validate()
 }

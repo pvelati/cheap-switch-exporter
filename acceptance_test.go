@@ -162,6 +162,27 @@ func TestAcceptanceProfiles(t *testing.T) {
 			},
 			absent: []string{`poe_port_watts`},
 		},
+		{
+			// Reasy web interface (UGREEN CM933): goform endpoints, a few
+			// session slots, logged out again after every scrape.
+			profile: fakeswitch.ProfileReasy, firmware: "reasy", timeout: 2, wantUp: 1,
+			contains: []string{
+				`port_link_status{port="1"}`,
+				`port_link_speed_mbps{port="1"} 1000`,
+				`port_tx_bytes{port="1"}`,
+				`port_rx_bytes{port="1"}`,
+				`port_tx_bad_pkt{port="1"}`,
+				`exporter_up 1`,
+				// The session is released at the end of the scrape, so the
+				// gauge is 0 while the counter keeps the history.
+				`exporter_session_active 0`,
+			},
+			// This firmware reports no administrative port state, so no
+			// port_state sample may be published - and its packet counters are
+			// "Sent"/"Received" with no statement about errored frames, so
+			// there is no good-packet sample either.
+			absent: []string{`port_state{`, `poe_port_watts`, `port_tx_good_pkt`, `port_rx_good_pkt`},
+		},
 	}
 
 	for _, tc := range tests {

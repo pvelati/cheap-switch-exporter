@@ -23,6 +23,7 @@ Many budget-friendly network switches do not support standard SNMP monitoring. T
 | Lianguo | ZX-SWTGW215AS | Verified | @madworx |
 | Sodola | SL-SWTG124AS | Verified | @dennyreiter |
 | Goodtop | ZX310S-8T2XS | Untested, `firmware: json` | @jauling |
+| UGREEN | CM933 (65956) | Verified, `firmware: reasy` | @AdaptiveThinking |
 
 ## Installation
 
@@ -108,7 +109,7 @@ poll_rate_seconds: 10            # Minimum delay between two polls of the switch
 timeout_seconds: 5               # Per-request timeout
 poe: false                       # Scrape the PoE pages (1/0 also accepted)
 stp: false                       # Scrape the spanning tree page
-firmware: html                   # html (default) or json, see below
+firmware: html                   # html (default), json or reasy, see below
 ```
 
 Unknown keys are rejected, so a misspelled option fails at startup instead of being ignored.
@@ -161,6 +162,30 @@ This family is implemented from the protocol and payload in the issue and
 verified against an emulated device. Nobody has confirmed it against real
 hardware yet; reports welcome.
 
+`firmware: reasy` covers the Reasy web interface of the IP-COM/Tenda OEM family,
+reported for the UGREEN CM933 5-port switch. Three things are different from the
+other two families, and all three are load-bearing:
+
+- The credentials are neither an md5 token nor two separate hashes: the password
+  is base64-encoded and every second character is decremented by one, and the
+  request body has to be byte-identical to what the web UI sends —
+  `{"username":"admin", "password": "<obf>"}`, with the spaces after the comma
+  and after the colon of the password field. A compact JSON body, or one with
+  HTML-escaped values, is answered with `errCode 101`, which reads like a wrong
+  password.
+- The device hands out a small number of concurrent sessions. A CM933 on
+  firmware 1.1.59.4319 accepted three and answered further logins with
+  `errCode 140`, which its web UI renders as "The maximum number of online users
+  has been reached". That code does not reliably mean the login failed - a
+  session was created and served data in the same run - so the exporter tries
+  the statistics request and only then reports the session as exhausted.
+- Statistics come from `/goform/getStatis`: packet counters, byte counters and
+  the negotiated speed per port, but no administrative port state, so no
+  `port_state` sample is published for this family. Its packet counters are
+  labelled "Sent"/"Received" and do not say whether errored frames are included,
+  so `port_tx_good_pkt` and `port_rx_good_pkt` are not published either — the
+  error counters are.
+
 ### Polling behaviour
 
 `poll_rate_seconds` is the minimum delay between two polls of the switch. Scrapes arriving inside that window are answered from the previous result, including failures. That keeps a redundant pair of Prometheus servers, or a short scrape interval, from overwhelming a device whose web interface serves one session at a time. Set it to `0` to poll on every scrape.
@@ -171,13 +196,30 @@ These web interfaces are session based. Some firmwares (Horaco HC-SWTGW218AS, Bi
 
 The exporter now authenticates lazily: it requests the statistics page, and only if the answer contains no data does it `POST /login.cgi` and retry once. On firmwares that need no handshake this costs nothing, and a session cookie issued by the device is stored and replayed. Persistent failure means the credentials are wrong or the page layout is unsupported, and shows up as `exporter_up 0` with the reason in the log.
 
+`firmware: reasy` takes the opposite route: it logs in at the start of a scrape
+and out again at the end of it, instead of holding one of the device's few
+session slots for hours. The consequence is that `exporter_session_active` is 0
+between scrapes (that is what the device sees, not a defect) while
+`exporter_session_reauths_total` grows by roughly one per scrape. If the device
+is out of slots and serves no data either, the scrape fails with a message
+naming `errCode 140` rather than looking like a wrong password; the error keeps
+its original cause, and `140` is only called an exhausted session when the device
+answered with its login page.
+
+The release runs on a deadline of its own (5 s) that is not cancelled when the
+scrape deadline expires: a statistics request that timed out is exactly the case
+where the session still has to be given back, or it blocks one of the device's
+slots until the device's idle timeout. Login, request and logout of one client
+are serialized, so two concurrent scrapes cannot read with each other's session
+and log each other out.
+
 ## Exposed Metrics
 
 ### Port metrics
 
 - `port_state`: Port enabled/disabled status (1=Enable, 0=Disable)
 - `port_link_status`: Port link up/down status (1=Link Up, 0=Link Down)
-- `port_link_speed_mbps`: Negotiated speed in Mbps, only with `firmware: json`
+- `port_link_speed_mbps`: Negotiated speed in Mbps, only with `firmware: json` and `firmware: reasy`
 - `port_tx_good_pkt`: Transmitted good packets
 - `port_tx_bad_pkt`: Transmitted bad packets
 - `port_rx_good_pkt`: Received good packets
@@ -284,6 +326,7 @@ go run ./cmd/fakeswitch -list-profiles
 | `slow` | Never answers in time |
 | `flaky` | Drops the session every other request |
 | `maxlinear` | The JSON firmware of issue #6, with negotiated link speeds |
+| `reasy` | The goform interface of the UGREEN CM933: strict credential body, limited session slots |
 
 ### Test layers
 

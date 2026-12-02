@@ -158,8 +158,11 @@ func run(ctx context.Context, args []string, stdout io.Writer) error {
 		Logger:   logger,
 	}
 	var client collector.SwitchClient = switchclient.New(clientOpts)
-	if cfg.FirmwareOrDefault() == config.FirmwareJSON {
+	switch cfg.FirmwareOrDefault() {
+	case config.FirmwareJSON:
 		client = switchclient.NewJSON(clientOpts)
+	case config.FirmwareReasy:
+		client = switchclient.NewReasy(clientOpts)
 	}
 
 	// A dedicated registry keeps the exposed set explicit and makes the

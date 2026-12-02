@@ -1,0 +1,69 @@
+{
+ "list": [
+  {
+   "port": "1",
+   "portSt": "1",
+   "conSt": "1000M/FDX",
+   "sendRa": "43.92",
+   "recvRa": "19.90",
+   "sendBy": "359370199",
+   "recvBy": "4505265229",
+   "sendPa": "1758781",
+   "recvPa": "3207438",
+   "sendEr": "0",
+   "recvEr": "0"
+  },
+  {
+   "port": "2",
+   "portSt": "1",
+   "conSt": "1000M/FDX",
+   "sendRa": "3.80",
+   "recvRa": "0.00",
+   "sendBy": "4471777897",
+   "recvBy": "319309757",
+   "sendPa": "3098149",
+   "recvPa": "1643650",
+   "sendEr": "0",
+   "recvEr": "0"
+  },
+  {
+   "port": "3",
+   "portSt": "1",
+   "conSt": "1000M/FDX",
+   "sendRa": "3.80",
+   "recvRa": "0.00",
+   "sendBy": "25872810",
+   "recvBy": "11171614",
+   "sendPa": "82724",
+   "recvPa": "23488",
+   "sendEr": "0",
+   "recvEr": "0"
+  },
+  {
+   "port": "4",
+   "portSt": "1",
+   "conSt": "1000M/FDX",
+   "sendRa": "3.81",
+   "recvRa": "0.00",
+   "sendBy": "7405900",
+   "recvBy": "0",
+   "sendPa": "53538",
+   "recvPa": "0",
+   "sendEr": "0",
+   "recvEr": "0"
+  },
+  {
+   "port": "5",
+   "portSt": "1",
+   "conSt": "1000M/FDX",
+   "sendRa": "19.94",
+   "recvRa": "44.01",
+   "sendBy": "20917512",
+   "recvBy": "18337946",
+   "sendPa": "119309",
+   "recvPa": "77721",
+   "sendEr": "0",
+   "recvEr": "0"
+  }
+ ]
+}
