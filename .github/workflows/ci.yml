@@ -46,6 +46,11 @@ jobs:
       - name: Coverage summary
         run: make cover
 
+      # A gate, not a report: fails the build if a package regresses below its
+      # floor (see COVER_MIN_* in the Makefile). Keeps switchclient at 100%.
+      - name: Coverage gate
+        run: make cover-check
+
   lint:
     runs-on: ubuntu-latest
     timeout-minutes: 15
