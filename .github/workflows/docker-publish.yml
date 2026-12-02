@@ -1,0 +1,67 @@
+# Publishes the multi-arch image to GitHub Container Registry.
+#
+#   push v1.2.3    ->  ghcr.io/pvelati/cheap-switch-exporter:1.2.3  +  :latest
+#   manual run     ->  ghcr.io/pvelati/cheap-switch-exporter:<input>   (no latest)
+#
+# ci.yml still builds (without pushing) on every PR, so this workflow only
+# runs for releases and the two do not overlap.
+
+name: Docker publish
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version tag to publish (used only when the ref is not a v* tag)"
+        required: false
+        default: "dev"
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: docker/setup-qemu-action@v4
+
+      - uses: docker/setup-buildx-action@v4
+
+      # A v* ref is a release: publish <version> and move latest.
+      # Anything else (a manual run) publishes only the requested tag.
+      - name: Resolve version and tags
+        id: resolve
+        run: |
+          REPO="ghcr.io/${{ github.repository | lower }}"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+            echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+            echo "tags=${REPO}:${VERSION},${REPO}:latest" >> "$GITHUB_OUTPUT"
+          else
+            VERSION="${{ github.event.inputs.version }}"
+            echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+            echo "tags=${REPO}:${VERSION}" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            VERSION=${{ steps.resolve.outputs.version }}
+          tags: ${{ steps.resolve.outputs.tags }}
