@@ -51,18 +51,21 @@ go run . -c config.yaml
 
 ### Docker Deployment
 
-```bash
-# Build Docker image
-docker build -t cheap-switch-exporter .
+Every release publishes a multi-architecture image (amd64, arm64) to
+[GHCR](https://ghcr.io/pvelati/cheap-switch-exporter):
 
-# Run container (the image looks for /etc/cheap-switch-exporter/config.yaml)
+```bash
 docker run --rm \
   -v "$PWD/config.yaml:/etc/cheap-switch-exporter/config.yaml:ro" \
   -p 8080:8080 \
-  cheap-switch-exporter
+  ghcr.io/pvelati/cheap-switch-exporter:1.0.0
 ```
 
-Multi-architecture builds (for example a Raspberry Pi) work out of the box:
+The image looks for the config at `/etc/cheap-switch-exporter/config.yaml`.
+Use `:latest` for the newest release, or pin the version tag.
+
+To build from source instead (unreleased changes, or a Raspberry Pi from a
+checkout):
 
 ```bash
 docker buildx build --platform linux/amd64,linux/arm64 \
