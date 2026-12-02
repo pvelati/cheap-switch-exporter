@@ -1,0 +1,116 @@
+name: "New device: my switch isn't supported"
+description: "Report a switch model so it can be added to the compatibility matrix."
+title: "[Device] <Manufacturer> <Model>"
+labels: ["device-support", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for helping expand support. This form guides the maintainer to the
+        exact information the parser needs. If you can only answer some fields,
+        that's fine — an exported HTML page alone is already a useful contribution.
+
+  - type: input
+    id: manufacturer
+    label: Manufacturer
+    description: "e.g. Horaco, KeepLink, UGREEN"
+    validations:
+      required: true
+
+  - type: input
+    id: model
+    label: Model
+    description: "The exact model number, e.g. ZX-SWTGW218AS"
+    validations:
+      required: true
+
+  - type: input
+    id: firmware
+    label: Firmware version
+    description: "If the web UI shows a firmware version, enter it here (e.g. 1.1.59.4319). Leave blank if not shown."
+    validations:
+      required: false
+
+  - type: dropdown
+    id: family
+    label: Firmware family (if known)
+    description: "Which web interface does the switch use? Not sure? Pick 'unknown' — we'll figure it out from the captured page."
+    options:
+      - unknown
+      - html (RTL8373-style, scraped from /port.cgi — the default)
+      - json (MaxLinear-based, /port_statistics.json)
+      - reasy (IP-COM/Tenda OEM, /goform/getStatis)
+    validations:
+      required: true
+
+  - type: input
+    id: exporter_up
+    label: "Value of `exporter_up`"
+    description: "Run the exporter against your switch, then `curl -s localhost:8080/metrics | grep exporter_up`. 1 = the parser got *something*; 0 = it couldn't read the page at all."
+    validations:
+      required: true
+
+  - type: dropdown
+    id: poe
+    label: "Does the switch have PoE?"
+    options:
+      - No
+      - Yes
+      - Not sure
+    validations:
+      required: false
+
+  - type: textarea
+    id: debug_log
+    label: Debug log
+    description: |
+      Start the exporter with `--log.level=debug` and paste the log here. This
+      names every cell the exporter couldn't interpret — the fastest way to see
+      what differs from the supported layouts.
+    render: log
+    validations:
+      required: false
+
+  - type: markdown
+    attributes:
+      value: |
+        ---
+        ### Capturing the statistics page (the most useful thing you can add)
+
+        Save exactly what your device returns. Several firmwares only answer with
+        the right cookie and `Referer`, so the request has to look like the
+        exporter's:
+
+        ```bash
+        ADDR=192.168.1.1
+        USER=admin
+        PASS=admin
+
+        # md5sum on Linux, md5 -q on macOS
+        TOKEN=$(printf '%s' "$USER$PASS" | { md5sum 2>/dev/null || md5 -q; } | cut -d' ' -f1)
+
+        curl -sS -X GET "http://$ADDR/port.cgi?page=stats" \
+          --cookie "admin=$TOKEN" \
+          --referer "http://$ADDR/menu.cgi" \
+          --data "username=$USER&password=$PASS&language=EN&Response=$TOKEN" \
+          -o port_stats_mymodel.html
+        ```
+
+        > **Scrub the file before sharing.** These pages can contain MAC
+        > addresses, serial numbers, hostnames and VLAN names. Replace anything
+        > identifying; the parser only cares about the table structure.
+
+  - type: textarea
+    id: html_page
+    label: Captured statistics HTML
+    description: "Paste the contents of the HTML file you captured (after scrubbing), or attach it as a file."
+    render: html
+    validations:
+      required: false
+
+  - type: textarea
+    id: notes
+    label: Anything else
+    description: "Port count, any odd behaviour, a link to the product page, etc."
+    validations:
+      required: false
