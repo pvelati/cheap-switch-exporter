@@ -12,9 +12,10 @@ Read `README.md` for what the exporter does. This file is about how to change it
 make check
 ```
 
-That is the contract: formatting, `go vet`, both binaries built, and the whole
-test suite under the race detector. It takes about ten seconds and needs no
-hardware. Do not report work as complete without it passing.
+That is the contract: formatting, `go vet`, both binaries built, the whole test
+suite under the race detector, and the per-package coverage floors
+(`COVER_MIN_*`). It takes about ten seconds and needs no hardware. Do not
+report work as complete without it passing.
 
 Use `make vuln` when touching dependencies and `make acceptance` when touching
 the collector, the parsers or the HTTP layer.
@@ -30,11 +31,12 @@ mis-typechecks the sources and reports nonsense. The pinned version is in
 |------|----------------|
 | `main.go` | Flags, logging, HTTP server, process lifecycle |
 | `internal/config` | Schema, validation, secrets, redaction |
-| `internal/switchclient` | Device transport and response interpretation, both firmware families |
+| `internal/switchclient` | Device transport and response interpretation, all three firmware families |
 | `internal/collector` | `prometheus.Collector`, nothing else |
 | `internal/fakeswitch` | Device emulator shared by tests and `cmd/fakeswitch` |
 | `cmd/fakeswitch` | Standalone emulator for manual testing and demos |
 | `acceptance_test.go` | Black-box suite: real exporter against every fake firmware |
+| `COMPATIBILITY.md` | Verified devices, their firmware versions, per-family metrics |
 
 `switchclient` fully interprets the device and returns typed values; `collector`
 only maps those to metrics. Keep that split. Neither package should learn about
