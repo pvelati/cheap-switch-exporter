@@ -30,7 +30,7 @@ RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH:-amd64} \
     -o /out/cheap-switch-exporter \
     .
 
-FROM alpine:3.24
+FROM alpine:3.25
 
 LABEL maintainer="Paolo Velati <paolo.velati@gmail.com>"
 LABEL org.opencontainers.image.source="https://github.com/pvelati/cheap-switch-exporter"
